@@ -9,7 +9,8 @@ import { correctMark, ledgerKey, readState, recordMark, releaseAccount, withStat
 import { checkModels } from './model'
 import { readAssistantSettings, saveAssistantSettings } from './settings'
 import { JUNK_CATEGORIES, type JunkCategory, type LedgerEntry, type TimelineItem, type Verdict } from './types'
-import { copilotScores } from './copilot'
+import { applyFeedback, copilotScores, hasProfile, invalidateProfile } from './copilot'
+import { cancelProfileBuild, PROFILE_PROGRESS_KEY, profileBuilding, readProfile, startProfileBuild } from './profile'
 import type { XClient } from '@/api/client'
 
 export interface AssistantDeps {
@@ -127,7 +128,7 @@ async function analyze(items: TimelineItem[]): Promise<Verdict[]> {
   // 副驾：只给没被折叠/隐藏的帖子打分
   const toScore = items.filter((it, i) => verdicts[i].action === 'none' && it.surface !== 'reply')
   if (settings.copilot.enabled && toScore.length) {
-    const scores = await copilotScores(toScore, settings).catch(() => new Map<string, { score: number; detail: string }>())
+    const scores = await copilotScores(toScore, settings.model).catch(() => new Map<string, { score: number; detail: string }>())
     for (const v of verdicts) {
       const s = scores.get(v.tweetId)
       if (!s) continue
@@ -140,6 +141,7 @@ async function analyze(items: TimelineItem[]): Promise<Verdict[]> {
         v.action = 'fold'
         v.reason = 'noise'
         v.detail = '和你的兴趣不相关'
+        v.needsJudge = false
       }
     }
   }
@@ -248,6 +250,12 @@ export async function handleAssistantMessage(msg: Record<string, any>, sender: c
         rememberVerdict(item.tweetId, { category, confidence: 1 })
         return { ok: true }
       }
+      case 'xa/feedback': {
+        const kind = msg.kind === 'dislike' ? 'dislike' : 'like'
+        const settings = await readAssistantSettings()
+        const ok = await applyFeedback({ tweetId: String(msg.tweetId ?? ''), text: String(msg.text ?? '') }, kind, settings.model)
+        return ok ? { ok: true } : { ok: false, error: '还没有兴趣画像：先在「刷推助手 → 设置」里建一次画像' }
+      }
       case 'xa/correct': {
         const [item] = asItems([{ tweetId: msg.tweetId, handle: msg.handle, text: '' }])
         if (!item) return { ok: false, error: 'bad item' }
@@ -281,6 +289,27 @@ export async function handleAssistantMessage(msg: Record<string, any>, sender: c
           return true
         })
         return { ok: true }
+      }
+      case 'xa/profile/build': {
+        const settings = await readAssistantSettings()
+        await startProfileBuild(settings.model, invalidateProfile)
+        return { ok: true }
+      }
+      case 'xa/profile/cancel':
+        return { ok: true, data: cancelProfileBuild() }
+      case 'xa/profile/status': {
+        const [p, got] = await Promise.all([readProfile(), chrome.storage.local.get(PROFILE_PROGRESS_KEY)])
+        return {
+          ok: true,
+          data: {
+            building: profileBuilding(),
+            ready: await hasProfile(),
+            progress: got[PROFILE_PROGRESS_KEY] ?? null,
+            profile: p
+              ? { builtAt: p.builtAt, sampleSize: p.sampleSize, dim: p.dim, model: p.model, domains: Object.keys(p.tagCentroids || {}), likes: p.likeCount ?? 0, dislikes: p.negCount ?? 0 }
+              : null,
+          },
+        }
       }
       case 'xa/community/refresh':
         return { ok: true, data: await refreshCommunity() }
