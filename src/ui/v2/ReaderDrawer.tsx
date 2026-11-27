@@ -207,6 +207,7 @@ export interface ReaderDrawerProps {
   notionDatabases?: NotionDatabaseEntry[]
   defaultNotionDbId?: string
   highlightTerms?: string[]
+  junkAuthor?: { label: string; total: number }
   width?: number
   onClose: () => void
   onPostUpdated?: (post: Post) => void
@@ -221,6 +222,7 @@ export function ReaderDrawer({
   notionDatabases = [],
   defaultNotionDbId = '',
   highlightTerms = [],
+  junkAuthor,
   width,
   onClose,
   onPostUpdated,
@@ -594,8 +596,19 @@ export function ReaderDrawer({
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <div className="truncate font-semibold">
-                <HighlightText text={post.name || post.screen_name} terms={highlightTerms} />
+              <div className="flex items-center gap-2 truncate font-semibold">
+                <span className="truncate">
+                  <HighlightText text={post.name || post.screen_name} terms={highlightTerms} />
+                </span>
+                {junkAuthor && (
+                  <span
+                    className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                    style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--warn)' }}
+                    title={`已在降噪账本累计 ${junkAuthor.total} 次（${junkAuthor.label}）`}
+                  >
+                    {junkAuthor.label} · {junkAuthor.total}
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--muted)' }}>
                 <span>@<HighlightText text={post.screen_name} terms={highlightTerms} /></span>

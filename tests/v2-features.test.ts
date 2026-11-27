@@ -24,7 +24,7 @@ import { parseQuery } from '@/search/query-parser'
 import { buildIndexBatched, searchPage } from '@/search/service'
 import { bookmarksPage, cursorEntry, threadResponse, tweet, tweetEntry } from './fixtures/builders'
 import { parseCompactNumber } from '@/strike/lib/domparse.js'
-import { computeHumanDwellMs } from '@/strike/content/foryou.js'
+import { dwellMs } from '@/assistant/content/autopilot'
 import { pickDailyReviewCandidates } from '@/ui/daily-review'
 import { findMatchedSnippet } from '@/ui/v2/HighlightText'
 import { DEFAULT_SETTINGS, STORAGE_KEYS, type Post } from '@/shared/types'
@@ -199,8 +199,8 @@ describe('v2 dom metric parsing, humanized dwell, HTML/Notion export & Daily Rev
   })
 
   it('computes longer dwell time for long posts than short posts', () => {
-    const shortMs = computeHumanDwellMs([{ text: 'short' }], () => 0.5)
-    const longMs = computeHumanDwellMs([{ text: 'a'.repeat(500) }], () => 0.5)
+    const shortMs = dwellMs([{ text: 'short' }], () => 0.5)
+    const longMs = dwellMs([{ text: 'a'.repeat(500) }], () => 0.5)
     expect(shortMs).toBeGreaterThanOrEqual(1500)
     expect(longMs).toBeGreaterThan(shortMs)
   })

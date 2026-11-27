@@ -7,7 +7,7 @@ import {
   Sun,
   Moon,
   Trash2,
-  FlaskConical,
+  Waves,
   Download,
   Settings,
   ArrowRight,
@@ -95,7 +95,7 @@ export function CommandPalette({
     { id: 'daily', label: '打开「每日唤醒 (Daily Review)」', icon: Sparkles, run: () => { onNavigate('daily'); onClose() } },
     { id: 'cleanup', label: '打开「X 端安全清理队列」', icon: Trash2, run: () => { onNavigate('cleanup'); onClose() } },
     { id: 'html', label: '导出当前视图为自包含离线 HTML', icon: Download, run: () => { onExportHtml(); onClose() } },
-    { id: 'lab', label: '打开「时间线实验室 (For You / Strike)」', icon: FlaskConical, run: () => { onNavigate('lab'); onClose() } },
+    { id: 'lab', label: '打开「刷推助手」（今日简报 / 降噪账本）', icon: Waves, run: () => { onNavigate('lab'); onClose() } },
     { id: 'theme', label: theme === 'dark' ? '切换到浅色模式' : '切换到深色模式', icon: theme === 'dark' ? Sun : Moon, run: () => { onToggleTheme(); onClose() } },
     { id: 'settings', label: '打开设置与备份', icon: Settings, run: () => { onNavigate('settings'); onClose() } },
   ].filter((a) => !query.trim() || a.label.toLowerCase().includes(query.trim().toLowerCase()))

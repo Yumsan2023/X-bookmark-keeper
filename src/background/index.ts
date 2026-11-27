@@ -1,6 +1,4 @@
 import { dispatch as dispatchStrike, setForYouBookmarkRunner } from '@/strike/lib/store.js'
-import { handlePartnershipStats } from './partnership'
-import { installKeywordMenus } from './keyword-menu'
 import { registerAuthCapture } from './auth-capture'
 import { installDnrRules } from './dnr'
 import { client, handleMessage, recoverInterrupted, runForYouBookmarkQueue, startSync } from './messaging'
@@ -15,7 +13,6 @@ function isStrikeMessage(msg: unknown): msg is { type: string } {
 
 // MV3: 所有事件监听必须在 service worker 顶层同步注册
 registerAuthCapture()
-installKeywordMenus()
 // M2：FORYOU_BOOKMARK 入队后由 store.js 在锁外触发这里执行
 //（runTask 的长等待不能占着 store 的 locked()）。
 setForYouBookmarkRunner(() => runForYouBookmarkQueue())
@@ -26,11 +23,6 @@ chrome.runtime.onMessage.addListener((msg: BgRequest, sender, sendResponse) => {
   // 刷推助手（xa/*）：小写前缀，不会落进 strike 的大写消息分发
   if (isAssistantMessage(msg)) {
     void handleAssistantMessage(msg as unknown as Record<string, unknown>, sender).then(sendResponse)
-    return true
-  }
-  // Read-only hover stats. Kept out of the strike dispatcher so it cannot mark or enqueue.
-  if ((msg as { type?: string } | null)?.type === 'PARTNERSHIP_STATS') {
-    void handlePartnershipStats(msg as { handle?: string }, sender).then(sendResponse)
     return true
   }
   if (isStrikeMessage(msg)) {

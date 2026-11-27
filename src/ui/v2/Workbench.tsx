@@ -7,7 +7,7 @@ import {
   Layers,
   Trash2,
   RefreshCw,
-  FlaskConical,
+  Waves,
   Settings,
   Search,
   Sun,
@@ -80,7 +80,8 @@ import { HighlightText, findMatchedSnippet } from './HighlightText'
 import { DailyReviewView } from './DailyReviewView'
 import { CleanupQueueView } from './CleanupQueueView'
 import { SyncRepairView } from './SyncRepairView'
-import { TimelineLabView } from './TimelineLabView'
+import { AssistantView } from './assistant/AssistantView'
+import { useJunkAuthors } from './assistant/shared'
 import { SettingsV2View } from './SettingsV2View'
 
 type NavView =
@@ -115,12 +116,13 @@ function triggerDownload(filename: string, content: string | Uint8Array, mime: s
 export function Workbench({ mode }: { mode: 'full' | 'side' }) {
   const [settings, save] = useSettings()
   const lib = useLibrary()
+  const junkAuthors = useJunkAuthors()
   const progress = useProgress()
   const task = useTask()
 
   const initialView: NavView = useMemo(() => {
     const h = window.location.hash.replace(/^#/, '')
-    if (h === 'strike' || h === 'foryou' || h === 'lab') return 'lab'
+    if (h === 'strike' || h === 'foryou' || h === 'lab' || h === 'assistant') return 'lab'
     if (h === 'daily') return 'daily'
     if (h === 'cleanup') return 'cleanup'
     if (h === 'sync') return 'sync'
@@ -820,7 +822,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
           <div className="grid shrink-0 grid-cols-3 gap-1 border-t p-1.5" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
             {[
               { id: 'sync' as const, label: '同步', title: '同步与补全', icon: RefreshCw },
-              { id: 'lab' as const, label: '实验室', title: '时间线实验室', icon: FlaskConical },
+              { id: 'lab' as const, label: '刷推', title: '刷推助手', icon: Waves },
               { id: 'settings' as const, label: '设置', title: '设置与备份', icon: Settings },
             ].map((item) => {
               const Icon = item.icon
@@ -919,7 +921,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
               </div>
             ) : (
               <div className="text-sm font-semibold">
-                {view === 'daily' ? '每日唤醒' : view === 'cleanup' ? '待清理队列' : view === 'sync' ? '同步与补全' : view === 'lab' ? '时间线实验室' : '设置与备份'}
+                {view === 'daily' ? '每日唤醒' : view === 'cleanup' ? '待清理队列' : view === 'sync' ? '同步与补全' : view === 'lab' ? '刷推助手' : '设置与备份'}
               </div>
             )}
           </div>
@@ -1111,7 +1113,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
               onNotify={notify}
             />
           )}
-          {view === 'lab' && <TimelineLabView />}
+          {view === 'lab' && <AssistantView onNotify={notify} />}
           {view === 'settings' && <SettingsV2View settings={settings} save={save} lib={lib} onNotify={notify} />}
 
           {/* QUOTE GROUPS VIEW */}
@@ -1360,7 +1362,22 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                               <input type="checkbox" checked={checkedIds.has(post.tweet_id)} readOnly />
                             </td>
                             <td className="truncate p-2.5 font-medium">
-                              @<HighlightText text={post.screen_name} terms={highlightTerms} />
+                              <span className="inline-flex max-w-full items-center gap-1.5">
+                                <span className="truncate">@<HighlightText text={post.screen_name} terms={highlightTerms} /></span>
+                                {(() => {
+                                  const junk = junkAuthors.get(post.screen_name.toLowerCase())
+                                  if (!junk) return null
+                                  return (
+                                    <span
+                                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--warn)' }}
+                                      title={`降噪账本累计 ${junk.total} 次（${junk.label}），可按 Shift+X 移入待清理`}
+                                    >
+                                      {junk.label}
+                                    </span>
+                                  )
+                                })()}
+                              </span>
                             </td>
                             <td className="max-w-md truncate p-2.5">
                               {post.text ? <HighlightText text={post.text} terms={highlightTerms} /> : '(无文本)'}
@@ -1452,6 +1469,19 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                                 <span className="truncate" style={{ color: 'var(--muted)' }}>
                                   @<HighlightText text={post.screen_name} terms={highlightTerms} />
                                 </span>
+                                {(() => {
+                                  const junk = junkAuthors.get(post.screen_name.toLowerCase())
+                                  if (!junk) return null
+                                  return (
+                                    <span
+                                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--warn)' }}
+                                      title={`降噪账本累计 ${junk.total} 次（${junk.label}），可按 Shift+X 移入待清理`}
+                                    >
+                                      {junk.label}
+                                    </span>
+                                  )
+                                })()}
                               </div>
                             </div>
                           </div>
@@ -1727,6 +1757,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
             notionDatabases={settings.notionDatabases ?? []}
             defaultNotionDbId={settings.notionDatabaseId}
             highlightTerms={highlightTerms}
+            junkAuthor={junkAuthors.get(selectedPost.screen_name.toLowerCase())}
             width={readerWidth}
             onClose={() => setSelectedPost(null)}
             onPostUpdated={(updated) => setSelectedPost(updated)}

@@ -121,7 +121,7 @@ a:hover {
   text-decoration: underline;
 }
 
-/* Base controls for seamless interop with embedded legacy panels (ForYouPanel, StrikeLedgerView, FullBackupPanel) */
+/* Base controls for seamless interop with embedded legacy panels (FullBackupPanel, SyncView) */
 .v2-legacy-wrap button,
 .v2-legacy-wrap select,
 .v2-legacy-wrap input,
