@@ -370,7 +370,7 @@ export function postSource(p: { source?: PostSource }): PostSource {
 /** 后台批量任务 (取消书签 / 推送文件夹 / 抓线程 / 清理队列 / 残缺补全 / Notion 推送) 的进度 */
 export interface TaskProgress {
   id: string
-  kind: 'delete' | 'folder' | 'threads' | 'foryou-bookmark' | 'cleanup' | 'repair' | 'notion'
+  kind: 'delete' | 'folder' | 'threads' | 'foryou-bookmark' | 'cleanup' | 'repair' | 'notion' | 'xaction' | 'brief'
   status: 'running' | 'done' | 'error' | 'cancelled'
   total: number
   done: number

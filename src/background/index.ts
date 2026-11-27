@@ -3,7 +3,9 @@ import { handlePartnershipStats } from './partnership'
 import { installKeywordMenus } from './keyword-menu'
 import { registerAuthCapture } from './auth-capture'
 import { installDnrRules } from './dnr'
-import { handleMessage, recoverInterrupted, runForYouBookmarkQueue, startSync } from './messaging'
+import { client, handleMessage, recoverInterrupted, runForYouBookmarkQueue, startSync } from './messaging'
+import { handleAssistantMessage, initAssistant, isAssistantMessage } from '@/assistant/background'
+import { runXActions } from './actions'
 import type { BgRequest } from '@/shared/types'
 
 function isStrikeMessage(msg: unknown): msg is { type: string } {
@@ -18,7 +20,14 @@ installKeywordMenus()
 //（runTask 的长等待不能占着 store 的 locked()）。
 setForYouBookmarkRunner(() => runForYouBookmarkQueue())
 
+initAssistant({ client, runXActions: (handles, action, onDone) => runXActions(client, handles, action, onDone) })
+
 chrome.runtime.onMessage.addListener((msg: BgRequest, sender, sendResponse) => {
+  // 刷推助手（xa/*）：小写前缀，不会落进 strike 的大写消息分发
+  if (isAssistantMessage(msg)) {
+    void handleAssistantMessage(msg as unknown as Record<string, unknown>, sender).then(sendResponse)
+    return true
+  }
   // Read-only hover stats. Kept out of the strike dispatcher so it cannot mark or enqueue.
   if ((msg as { type?: string } | null)?.type === 'PARTNERSHIP_STATS') {
     void handlePartnershipStats(msg as { handle?: string }, sender).then(sendResponse)

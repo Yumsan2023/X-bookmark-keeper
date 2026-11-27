@@ -1,0 +1,311 @@
+/**
+ * 刷推助手 · 后台消息入口（service worker）。
+ * 内容脚本：xa/analyze（秒判 + 副驾打分）、xa/judge（本地 LLM）、xa/mark（Alt+T）、xa/correct（误判）、xa/feedback
+ * 工作台：设置、模型检测、账本、批量静音/拉黑、社区名单、简报、画像
+ */
+import { fastVerdict, type CachedJudge } from './filter'
+import { JUDGE_BATCH_SIZE, judgeBatch } from './judge'
+import { correctMark, ledgerKey, readState, recordMark, releaseAccount, withState } from './ledger'
+import { checkModels } from './model'
+import { readAssistantSettings, saveAssistantSettings } from './settings'
+import { JUNK_CATEGORIES, type JunkCategory, type LedgerEntry, type TimelineItem, type Verdict } from './types'
+import { copilotScores } from './copilot'
+import type { XClient } from '@/api/client'
+
+export interface AssistantDeps {
+  client: XClient
+  runXActions: (handles: string[], action: 'mute' | 'block', onDone: (handle: string) => Promise<void>) => Promise<unknown>
+}
+
+let deps: AssistantDeps | null = null
+
+/** 由 background/index.ts 注入 XClient 等依赖（避免循环引用） */
+export function initAssistant(d: AssistantDeps) {
+  deps = d
+}
+
+const VERDICTS_KEY = 'xa_verdicts'
+const COMMUNITY_KEY = 'xa_community'
+const VERDICT_CACHE_CAP = 3000
+
+// ---------------- LLM 判别结果缓存（按推文 id） ----------------
+
+let cache: Map<string, CachedJudge> | null = null
+let cacheSaveTimer: ReturnType<typeof setTimeout> | undefined
+
+async function verdictCache(): Promise<Map<string, CachedJudge>> {
+  if (cache) return cache
+  try {
+    const got = await chrome.storage.local.get(VERDICTS_KEY)
+    const obj = (got[VERDICTS_KEY] ?? {}) as Record<string, CachedJudge>
+    cache = new Map(Object.entries(obj))
+  } catch {
+    cache = new Map()
+  }
+  return cache
+}
+
+function rememberVerdict(id: string, v: CachedJudge) {
+  if (!cache) return
+  cache.delete(id)
+  cache.set(id, v)
+  while (cache.size > VERDICT_CACHE_CAP) cache.delete(cache.keys().next().value as string)
+  clearTimeout(cacheSaveTimer)
+  cacheSaveTimer = setTimeout(() => {
+    void chrome.storage.local.set({ [VERDICTS_KEY]: Object.fromEntries(cache ?? []) }).catch(() => {})
+  }, 3000)
+}
+
+// ---------------- 社区黑名单 ----------------
+
+let community: Set<string> | null = null
+
+async function communitySet(): Promise<Set<string>> {
+  if (community) return community
+  try {
+    const got = await chrome.storage.local.get(COMMUNITY_KEY)
+    community = new Set(((got[COMMUNITY_KEY] as { handles?: string[] } | undefined)?.handles ?? []).map((h) => h.toLowerCase()))
+  } catch {
+    community = new Set()
+  }
+  return community
+}
+
+export function parseCommunityDocument(text: string): string[] {
+  const out = new Set<string>()
+  const add = (v: unknown) => {
+    const h = String(v ?? '').trim().replace(/^@/, '').toLowerCase()
+    if (/^[a-z0-9_]{1,15}$/.test(h)) out.add(h)
+  }
+  try {
+    const json = JSON.parse(text) as unknown
+    const list = Array.isArray(json) ? json : ((json as { handles?: unknown[]; accounts?: unknown[] }).handles ?? (json as { accounts?: unknown[] }).accounts ?? [])
+    for (const item of list) add(typeof item === 'object' && item ? (item as { handle?: string; screen_name?: string }).handle ?? (item as { screen_name?: string }).screen_name : item)
+    return [...out]
+  } catch {
+    /* 不是 JSON：按行解析 */
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const s = line.replace(/#.*$/, '').trim()
+    if (s) add(s.split(/[\s,]+/)[0])
+  }
+  return [...out]
+}
+
+async function refreshCommunity(): Promise<{ handles: number; sources: { url: string; count: number; error?: string }[] }> {
+  const settings = await readAssistantSettings()
+  const all = new Set<string>()
+  const sources: { url: string; count: number; error?: string }[] = []
+  for (const url of settings.community.urls) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(15000), credentials: 'omit' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const handles = parseCommunityDocument((await res.text()).slice(0, 2_000_000))
+      handles.forEach((h) => all.add(h))
+      sources.push({ url, count: handles.length })
+    } catch (e) {
+      sources.push({ url, count: 0, error: (e as Error).message })
+    }
+  }
+  await chrome.storage.local.set({ [COMMUNITY_KEY]: { handles: [...all], sources, fetchedAt: Date.now() } })
+  community = all
+  return { handles: all.size, sources }
+}
+
+// ---------------- 判别 ----------------
+
+/** LM Studio 不可用时 60 秒内不再请求，避免刷屏失败 */
+let llmDownUntil = 0
+let judgeChain: Promise<unknown> = Promise.resolve()
+
+async function analyze(items: TimelineItem[]): Promise<Verdict[]> {
+  const [settings, state, cacheMap, comm] = await Promise.all([readAssistantSettings(), readState(), verdictCache(), communitySet()])
+  const ctx = { settings, state, community: comm, cache: cacheMap }
+  const verdicts = items.map((it) => fastVerdict(it, ctx))
+  const llmDown = Date.now() < llmDownUntil
+  for (const v of verdicts) if (v.needsJudge && llmDown) v.needsJudge = false
+  // 副驾：只给没被折叠/隐藏的帖子打分
+  const toScore = items.filter((it, i) => verdicts[i].action === 'none' && it.surface !== 'reply')
+  if (settings.copilot.enabled && toScore.length) {
+    const scores = await copilotScores(toScore, settings).catch(() => new Map<string, { score: number; detail: string }>())
+    for (const v of verdicts) {
+      const s = scores.get(v.tweetId)
+      if (!s) continue
+      v.score = s.score
+      const item = items.find((it) => it.tweetId === v.tweetId)!
+      if (s.score >= settings.copilot.highlightThreshold) {
+        v.action = 'good'
+        v.detail = s.detail
+      } else if (s.score <= settings.copilot.foldThreshold && item.surface === 'foryou') {
+        v.action = 'fold'
+        v.reason = 'noise'
+        v.detail = '和你的兴趣不相关'
+      }
+    }
+  }
+  return verdicts
+}
+
+async function judge(items: TimelineItem[]): Promise<{ verdicts: Verdict[]; accountFolded: string[] }> {
+  const run = judgeChain.then(async () => {
+    const settings = await readAssistantSettings()
+    const cacheMap = await verdictCache()
+    const todo = items.filter((it) => !cacheMap.has(it.tweetId)).slice(0, JUDGE_BATCH_SIZE)
+    if (todo.length && Date.now() >= llmDownUntil) {
+      try {
+        const results = await judgeBatch(settings.model, todo)
+        for (const r of results) rememberVerdict(r.tweetId, { category: r.category, confidence: r.confidence })
+      } catch {
+        llmDownUntil = Date.now() + 60_000
+      }
+    }
+    const accountFolded: string[] = []
+    const marks = items
+      .map((it) => ({ it, c: cacheMap.get(it.tweetId) }))
+      .filter(({ c }) => c?.category && c.confidence >= settings.noise.minConfidence && !c.cleared)
+    if (marks.length) {
+      await withState((state) => {
+        let changed = false
+        for (const { it, c } of marks) {
+          const before = state.ledger[ledgerKey(it.handle)]?.total ?? 0
+          if (recordMark(state, { handle: it.handle, tweetId: it.tweetId, category: c!.category!, sample: it.text, source: 'ai' })) {
+            changed = true
+            const after = state.ledger[ledgerKey(it.handle)]?.total ?? 0
+            if (before < settings.noise.strikeThreshold && after >= settings.noise.strikeThreshold) accountFolded.push(ledgerKey(it.handle))
+          }
+        }
+        return changed
+      }, (changed) => changed)
+    }
+    return { verdicts: await analyze(items), accountFolded }
+  })
+  judgeChain = run.catch(() => undefined)
+  return run
+}
+
+function isExtensionPage(sender: chrome.runtime.MessageSender): boolean {
+  try {
+    return !!sender.url?.startsWith(chrome.runtime.getURL(''))
+  } catch {
+    return false
+  }
+}
+
+function isXPage(sender: chrome.runtime.MessageSender): boolean {
+  try {
+    const host = new URL(sender.url || '').hostname
+    return ['x.com', 'twitter.com', 'mobile.x.com', 'mobile.twitter.com'].includes(host)
+  } catch {
+    return false
+  }
+}
+
+function asItems(raw: unknown): TimelineItem[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .slice(0, 40)
+    .map((r) => r as Partial<TimelineItem>)
+    .filter((r) => r && /^\d+$/.test(String(r.tweetId)) && /^[A-Za-z0-9_]{1,15}$/.test(String(r.handle)))
+    .map((r) => ({
+      tweetId: String(r.tweetId),
+      handle: String(r.handle),
+      text: String(r.text ?? '').slice(0, 2000),
+      quotedText: r.quotedText ? String(r.quotedText).slice(0, 1000) : undefined,
+      likes: typeof r.likes === 'number' ? r.likes : null,
+      surface: r.surface === 'reply' || r.surface === 'following' ? r.surface : 'foryou',
+      isAd: !!r.isAd,
+    }))
+}
+
+export type AssistantResponse = { ok: true; data?: unknown } | { ok: false; error: string }
+
+export function isAssistantMessage(msg: unknown): msg is { type: string } {
+  const type = (msg as { type?: unknown } | null)?.type
+  return typeof type === 'string' && type.startsWith('xa/')
+}
+
+export async function handleAssistantMessage(msg: Record<string, any>, sender: chrome.runtime.MessageSender): Promise<AssistantResponse> {
+  const fromPage = isXPage(sender)
+  const fromExt = isExtensionPage(sender)
+  if (!fromPage && !fromExt) return { ok: false, error: 'forbidden' }
+  try {
+    switch (msg.type) {
+      case 'xa/settings/get':
+        return { ok: true, data: await readAssistantSettings() }
+      case 'xa/analyze':
+        return { ok: true, data: await analyze(asItems(msg.items)) }
+      case 'xa/judge':
+        return { ok: true, data: await judge(asItems(msg.items)) }
+      case 'xa/mark': {
+        const category = msg.category as JunkCategory
+        if (!JUNK_CATEGORIES.includes(category)) return { ok: false, error: 'bad category' }
+        const [item] = asItems([{ tweetId: msg.tweetId, handle: msg.handle, text: msg.text }])
+        if (!item) return { ok: false, error: 'bad item' }
+        await withState((state) =>
+          recordMark(state, { handle: item.handle, tweetId: item.tweetId, category, sample: item.text, source: 'manual' }),
+        )
+        await verdictCache()
+        rememberVerdict(item.tweetId, { category, confidence: 1 })
+        return { ok: true }
+      }
+      case 'xa/correct': {
+        const [item] = asItems([{ tweetId: msg.tweetId, handle: msg.handle, text: '' }])
+        if (!item) return { ok: false, error: 'bad item' }
+        const entry = await withState((state) => correctMark(state, item.handle, item.tweetId))
+        await verdictCache()
+        rememberVerdict(item.tweetId, { category: null, confidence: 0, cleared: true })
+        return { ok: true, data: { aiExempt: entry.aiExempt } }
+      }
+      default:
+        break
+    }
+    if (!fromExt) return { ok: false, error: 'forbidden' }
+    switch (msg.type) {
+      case 'xa/settings/save': {
+        const saved = await saveAssistantSettings(msg.settings)
+        return { ok: true, data: saved }
+      }
+      case 'xa/model/check':
+        return { ok: true, data: await checkModels((await readAssistantSettings()).model) }
+      case 'xa/ledger/list': {
+        const [state, settings] = await Promise.all([readState(), readAssistantSettings()])
+        const rows = Object.values(state.ledger)
+          .filter((e: LedgerEntry) => e.total > 0 || e.xAction)
+          .sort((a, b) => b.total - a.total || b.lastAt - a.lastAt)
+        return { ok: true, data: { rows, threshold: settings.noise.strikeThreshold } }
+      }
+      case 'xa/ledger/release': {
+        const handles = (Array.isArray(msg.handles) ? msg.handles : []).map(String)
+        await withState((state) => {
+          for (const h of handles) releaseAccount(state, h)
+          return true
+        })
+        return { ok: true }
+      }
+      case 'xa/community/refresh':
+        return { ok: true, data: await refreshCommunity() }
+      case 'xa/ledger/xaction': {
+        if (!deps) return { ok: false, error: 'not ready' }
+        const action = msg.action === 'block' ? 'block' : 'mute'
+        const handles = (Array.isArray(msg.handles) ? msg.handles : []).map(String).slice(0, 200)
+        if (!handles.length) return { ok: false, error: '没有选中账号' }
+        void deps
+          .runXActions(handles, action, (handle) =>
+            withState((state) => {
+              const e = state.ledger[ledgerKey(handle)]
+              if (!e) return false
+              e.xAction = action === 'block' ? 'blocked' : 'muted'
+              e.xActionAt = Date.now()
+              return true
+            }, (c) => c).then(() => undefined),
+          )
+          .catch(() => {})
+        return { ok: true, data: { queued: handles.length } }
+      }
+      default:
+        return { ok: false, error: `unknown message ${msg.type}` }
+    }
+  } catch (e) {
+    return { ok: false, error: (e as Error).message || String(e) }
+  }
+}

@@ -69,8 +69,8 @@ export interface LedgerEntry {
   handle: string
   counts: Partial<Record<JunkCategory, number>>
   total: number
-  /** 最近记账的推文 id（去重用，最多 20 条） */
-  tweetIds: string[]
+  /** 最近记账的推文（去重与「误判」撤销用，最多 30 条） */
+  marks: { tweetId: string; category: JunkCategory; source: 'manual' | 'ai'; at: number }[]
   lastAt: number
   lastSample: string
   lastCategory: JunkCategory

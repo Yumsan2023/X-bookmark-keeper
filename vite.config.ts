@@ -22,7 +22,7 @@ function strikeContentScript() {
           sourcemap: false,
           cssCodeSplit: false,
           lib: {
-            entry: resolve(root, 'src/strike/content/entry.ts'),
+            entry: resolve(root, 'src/assistant/content/entry.ts'),
             name: 'XToolkitStrike',
             formats: ['iife'],
             fileName: () => 'strike.js',

@@ -803,6 +803,28 @@ export async function autoRepairNewArticles(client: XClient, runId: string, maxP
   return targets.length
 }
 
+// ---------------- 刷推助手：工作台批量静音 / 拉黑（只由用户勾选触发） ----------------
+
+export function runXActions(
+  client: XClient,
+  handles: string[],
+  action: 'mute' | 'block',
+  onDone: (handle: string) => Promise<void>,
+) {
+  const unique = [...new Set(handles.map((h) => h.replace(/^@/, '').toLowerCase()).filter(Boolean))]
+  return runTask(
+    'xaction',
+    unique,
+    async (handle) => {
+      if (action === 'mute') await client.muteUser(handle)
+      else await client.blockUser(handle)
+      await onDone(handle)
+    },
+    {},
+    { gapMs: () => 3000 + Math.random() * 3000, maxRateLimitStrikes: 2 },
+  )
+}
+
 // ---------------- v2 一键推送精选至 Notion ----------------
 
 export function pushBookmarksToNotion(tweetIds: string[]) {
