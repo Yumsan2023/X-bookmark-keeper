@@ -1,3 +1,5 @@
+import type { ParsedPost } from '@/api/parser'
+
 /**
  * 「刷推助手」共享类型（需求定稿 v3）。
  * 存储全部在 chrome.storage.local，不新增 Dexie 表、不升 Dexie 版本。
@@ -96,7 +98,11 @@ export interface BriefItem {
   score: number
   reason: string
   summary: string
+  /** 最接近的书签领域（收藏时自动归入该文件夹） */
+  domain?: string
   status: 'new' | 'bookmarked' | 'dismissed'
+  /** 收藏到 X 后写入书签库用的完整解析结果 */
+  post?: ParsedPost
 }
 
 export interface Brief {

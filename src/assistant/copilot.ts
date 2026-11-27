@@ -69,8 +69,8 @@ export async function hasProfile(): Promise<boolean> {
 export async function copilotScores(
   items: { tweetId: string; handle: string; text: string; quotedText?: string }[],
   model: ModelSettings,
-): Promise<Map<string, { score: number; detail: string }>> {
-  const out = new Map<string, { score: number; detail: string }>()
+): Promise<Map<string, { score: number; detail: string; domain?: string }>> {
+  const out = new Map<string, { score: number; detail: string; domain?: string }>()
   const p = await currentProfile()
   if (!p?.globalCentroid?.length) return out
   await embedMissing(items, model)
@@ -79,7 +79,7 @@ export async function copilotScores(
     if (!vec) continue
     const s = scoreVector(vec, p)
     if (!s) continue
-    out.set(it.tweetId, { score: s.score, detail: describeGood(vec, p, it.handle) })
+    out.set(it.tweetId, { score: s.score, detail: describeGood(vec, p, it.handle), domain: nearestDomain(vec, p)?.name })
   }
   return out
 }

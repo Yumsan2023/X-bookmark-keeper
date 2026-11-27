@@ -213,6 +213,21 @@ export class XClient {
     return this.request('CreateBookmark', { method: 'POST', variables: { tweet_id: tweetId } })
   }
 
+  /** 首页 For You 推荐流（刷推助手「AI 预刷」用；只由用户手动触发） */
+  getHomeTimeline(cursor?: string, count = 40) {
+    return this.request('HomeTimeline', {
+      method: 'POST',
+      variables: {
+        count,
+        includePromotedContent: false,
+        latestControlAvailable: true,
+        withCommunity: true,
+        ...(cursor ? { cursor } : { requestContext: 'launch' }),
+      },
+      features: COMMON_FEATURES,
+    })
+  }
+
   /** 取消 X 端书签（校验返回 data.tweet_bookmark_delete === 'Done'，防 HTTP 200 假成功） */
   async deleteBookmark(tweetId: string) {
     const json = await this.request<any>('DeleteBookmark', { method: 'POST', variables: { tweet_id: tweetId } })

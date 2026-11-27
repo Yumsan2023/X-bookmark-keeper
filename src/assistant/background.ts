@@ -12,6 +12,13 @@ import { JUNK_CATEGORIES, type JunkCategory, type LedgerEntry, type TimelineItem
 import { applyFeedback, copilotScores, hasProfile, invalidateProfile } from './copilot'
 import { cancelProfileBuild, PROFILE_PROGRESS_KEY, profileBuilding, readProfile, startProfileBuild } from './profile'
 import type { XClient } from '@/api/client'
+import { XApiError } from '@/api/errors'
+import { db } from '@/db/db'
+import { moveToFolder, upsertParsed } from '@/db/posts'
+import { bumpDbVersion } from '@/shared/storage'
+import { postSource, STORAGE_KEYS } from '@/shared/types'
+import { BRIEF_PROGRESS_KEY, BRIEFS_KEY, pruneBriefs, runBrief, type BriefProgress } from './brief'
+import type { Brief } from './types'
 
 export interface AssistantDeps {
   client: XClient
@@ -111,6 +118,73 @@ async function refreshCommunity(): Promise<{ handles: number; sources: { url: st
   await chrome.storage.local.set({ [COMMUNITY_KEY]: { handles: [...all], sources, fetchedAt: Date.now() } })
   community = all
   return { handles: all.size, sources }
+}
+
+// ---------------- AI 预刷简报 ----------------
+
+let briefRunning = false
+
+async function readBriefs(): Promise<Brief[]> {
+  const got = await chrome.storage.local.get(BRIEFS_KEY)
+  return Array.isArray(got[BRIEFS_KEY]) ? (got[BRIEFS_KEY] as Brief[]) : []
+}
+
+async function startBrief(): Promise<void> {
+  if (!deps) throw new Error('not ready')
+  if (briefRunning) throw new Error('简报正在生成中')
+  if (!(await hasProfile())) throw new Error('还没有兴趣画像：先在「设置」里建一次画像')
+  briefRunning = true
+  const client = deps.client
+  const keepAlive = setInterval(() => void chrome.runtime.getPlatformInfo(), 20_000)
+  const onProgress = (p: BriefProgress) => void chrome.storage.local.set({ [BRIEF_PROGRESS_KEY]: p }).catch(() => {})
+  void (async () => {
+    try {
+      const [settings, state, comm] = await Promise.all([readAssistantSettings(), readState(), communitySet()])
+      const brief = await runBrief({
+        settings,
+        state,
+        community: comm,
+        fetchPage: (cursor) => client.getHomeTimeline(cursor),
+        bookmarked: async (ids) => {
+          const rows = await db.posts.bulkGet(ids)
+          return new Set(rows.filter((p) => p && p.status === 'active' && postSource(p) === 'bookmark').map((p) => p!.tweet_id))
+        },
+        score: (items) => copilotScores(items, settings.model),
+        onProgress,
+      })
+      await chrome.storage.local.set({ [BRIEFS_KEY]: pruneBriefs([brief, ...(await readBriefs())]) })
+    } catch (e) {
+      const message = e instanceof XApiError && e.code === 'auth' ? '登录凭证失效：请在浏览器里打开并刷新一次 x.com' : (e as Error).message
+      onProgress({ status: 'error', message, scanned: 0, updated_at: Date.now() })
+    } finally {
+      clearInterval(keepAlive)
+      briefRunning = false
+    }
+  })()
+}
+
+async function actOnBrief(briefId: string, tweetId: string, action: 'bookmark' | 'dismiss'): Promise<string> {
+  const briefs = await readBriefs()
+  const brief = briefs.find((b) => b.id === briefId)
+  const item = brief?.items.find((i) => i.tweetId === tweetId)
+  if (!brief || !item) throw new Error('简报条目不存在')
+  if (action === 'bookmark') {
+    if (!deps) throw new Error('not ready')
+    await deps.client.createBookmark(tweetId)
+    if (item.post) {
+      const account = String((await chrome.storage.local.get(STORAGE_KEYS.stampAccount))[STORAGE_KEYS.stampAccount] ?? '')
+      await upsertParsed([item.post], `brief-${Date.now()}`, { source: 'bookmark', account: account || undefined })
+      if (item.domain) await moveToFolder([tweetId], item.domain)
+      await bumpDbVersion()
+    }
+    item.status = 'bookmarked'
+  } else {
+    const settings = await readAssistantSettings()
+    await applyFeedback({ tweetId, text: item.text }, 'dislike', settings.model).catch(() => false)
+    item.status = 'dismissed'
+  }
+  await chrome.storage.local.set({ [BRIEFS_KEY]: briefs })
+  return item.status
 }
 
 // ---------------- 判别 ----------------
@@ -310,6 +384,17 @@ export async function handleAssistantMessage(msg: Record<string, any>, sender: c
               : null,
           },
         }
+      }
+      case 'xa/brief/run':
+        await startBrief()
+        return { ok: true }
+      case 'xa/brief/list': {
+        const got = await chrome.storage.local.get(BRIEF_PROGRESS_KEY)
+        return { ok: true, data: { briefs: pruneBriefs(await readBriefs()), progress: got[BRIEF_PROGRESS_KEY] ?? null, running: briefRunning } }
+      }
+      case 'xa/brief/act': {
+        const action = msg.action === 'dismiss' ? 'dismiss' : 'bookmark'
+        return { ok: true, data: await actOnBrief(String(msg.briefId), String(msg.tweetId), action) }
       }
       case 'xa/community/refresh':
         return { ok: true, data: await refreshCommunity() }
