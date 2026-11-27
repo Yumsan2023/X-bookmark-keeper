@@ -14,7 +14,8 @@ import { cancelProfileBuild, PROFILE_PROGRESS_KEY, profileBuilding, readProfile,
 import type { XClient } from '@/api/client'
 import { XApiError } from '@/api/errors'
 import { db } from '@/db/db'
-import { moveToFolder, upsertParsed } from '@/db/posts'
+import { addTags, moveToFolder, upsertParsed } from '@/db/posts'
+import { buildForYouParsedPost } from '@/background/actions'
 import { bumpDbVersion } from '@/shared/storage'
 import { postSource, STORAGE_KEYS } from '@/shared/types'
 import { BRIEF_PROGRESS_KEY, BRIEFS_KEY, pruneBriefs, runBrief, type BriefProgress } from './brief'
@@ -187,6 +188,58 @@ async function actOnBrief(briefId: string, tweetId: string, action: 'bookmark' |
   return item.status
 }
 
+// ---------------- 挂机模式：极高分自动收藏 ----------------
+
+let lastAutoBookmarkAt = 0
+let autoChain: Promise<unknown> = Promise.resolve()
+
+export function localDay(now = Date.now()): string {
+  const d = new Date(now)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+async function autopilotBookmark(item: TimelineItem): Promise<{ bookmarked: boolean; stop?: string }> {
+  const run = autoChain.then(async () => {
+    if (!deps) return { bookmarked: false, stop: '扩展后台未就绪' }
+    const settings = await readAssistantSettings()
+    const today = localDay()
+    const state = await readState()
+    const used = state.autopilot.day === today ? state.autopilot.bookmarked : 0
+    if (used >= settings.autopilot.dailyCap) return { bookmarked: false, stop: `今天的自动收藏已达上限 ${settings.autopilot.dailyCap} 条` }
+    const existing = await db.posts.get(item.tweetId)
+    if (existing && existing.status === 'active' && postSource(existing) === 'bookmark') return { bookmarked: false }
+    const wait = lastAutoBookmarkAt + settings.autopilot.minGapMs + 1000 + Math.random() * 1500 - Date.now()
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+    try {
+      await deps.client.createBookmark(item.tweetId)
+    } catch (e) {
+      if (e instanceof XApiError && e.code === 'rate_limit') return { bookmarked: false, stop: '触发 X 限流，已停止挂机' }
+      if (e instanceof XApiError && (e.code === 'auth' || e.code === 'query_id')) return { bookmarked: false, stop: `收藏接口不可用：${e.message}` }
+      return { bookmarked: false }
+    } finally {
+      lastAutoBookmarkAt = Date.now()
+    }
+    const account = String((await chrome.storage.local.get(STORAGE_KEYS.stampAccount))[STORAGE_KEYS.stampAccount] ?? '')
+    await upsertParsed([buildForYouParsedPost({ tweetId: item.tweetId, handle: item.handle, text: item.text, final: 1 } as never, existing ?? undefined)], `autopilot-${Date.now()}`, {
+      source: 'bookmark',
+      account: account || undefined,
+    })
+    await moveToFolder([item.tweetId], settings.autopilot.folder)
+    await addTags([item.tweetId], ['auto'])
+    await bumpDbVersion()
+    const after = await withState((st) => {
+      const day = localDay()
+      st.autopilot = { day, bookmarked: (st.autopilot.day === day ? st.autopilot.bookmarked : 0) + 1 }
+      return st.autopilot.bookmarked
+    })
+    return after >= settings.autopilot.dailyCap
+      ? { bookmarked: true, stop: `今天的自动收藏已达上限 ${settings.autopilot.dailyCap} 条` }
+      : { bookmarked: true }
+  })
+  autoChain = run.catch(() => undefined)
+  return run
+}
+
 // ---------------- 判别 ----------------
 
 /** LM Studio 不可用时 60 秒内不再请求，避免刷屏失败 */
@@ -323,6 +376,11 @@ export async function handleAssistantMessage(msg: Record<string, any>, sender: c
         await verdictCache()
         rememberVerdict(item.tweetId, { category, confidence: 1 })
         return { ok: true }
+      }
+      case 'xa/autopilot/bookmark': {
+        const [item] = asItems([msg.item])
+        if (!item) return { ok: false, error: 'bad item' }
+        return { ok: true, data: await autopilotBookmark(item) }
       }
       case 'xa/feedback': {
         const kind = msg.kind === 'dislike' ? 'dislike' : 'like'
