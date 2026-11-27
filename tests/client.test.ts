@@ -180,6 +180,7 @@ describe('auth capture', () => {
   })
   it('learns query ids only for known operations', () => {
     expect(learnQueryId('https://x.com/i/api/graphql/NEWID_abc/Bookmarks?x=1')).toEqual({ op: 'Bookmarks', queryId: 'NEWID_abc' })
-    expect(learnQueryId('https://x.com/i/api/graphql/NEWID_abc/HomeTimeline')).toBeNull()
+    expect(learnQueryId('https://x.com/i/api/graphql/NEWID_abc/HomeTimeline')).toEqual({ op: 'HomeTimeline', queryId: 'NEWID_abc' })
+    expect(learnQueryId('https://x.com/i/api/graphql/NEWID_abc/SearchTimeline')).toBeNull()
   })
 })
