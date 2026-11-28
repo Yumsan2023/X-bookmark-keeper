@@ -1,14 +1,15 @@
-import { useState } from 'react'
-import { Save, Database, Cpu, Sliders, FileText, Trash2, RefreshCw, Plus } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Save, Database, Cpu, Sliders, FileText, Trash2, RefreshCw, Plus, Smartphone, CloudUpload, CheckCircle2, AlertCircle } from 'lucide-react'
 import { clearAll } from '@/db/posts'
 import { applyUiFontSize, clampUiFontSize, UI_FONT_STEPS } from '@/shared/ui-font'
-import type { NotionDatabaseEntry, Settings } from '@/shared/types'
+import type { CloudMirrorState, NotionDatabaseEntry, Settings } from '@/shared/types'
 import { bg, type Library } from '../hooks'
 import { useDialogs } from '../components/Dialogs'
 import { AccountBookmarkExport } from '../components/AccountBookmarkExport'
 import { FullBackupPanel } from '../components/FullBackupPanel'
+import { TldrPatchPanel } from './TldrPatchPanel'
 
-type Section = 'general' | 'notion' | 'llm' | 'data'
+type Section = 'general' | 'cloud' | 'notion' | 'llm' | 'data'
 
 export function SettingsV2View({
   settings,
@@ -28,6 +29,23 @@ export function SettingsV2View({
   const [fetchingDbs, setFetchingDbs] = useState(false)
   const [newDbName, setNewDbName] = useState('')
   const [newDbId, setNewDbId] = useState('')
+  const [cloudState, setCloudState] = useState<CloudMirrorState | null>(null)
+  const [cloudBusy, setCloudBusy] = useState(false)
+
+  useEffect(() => {
+    if (section !== 'cloud') return
+    let active = true
+    const loadStatus = async () => {
+      const res = await bg<CloudMirrorState>({ type: 'cloud/status' })
+      if (active && res.ok && res.data) setCloudState(res.data)
+    }
+    void loadStatus()
+    const timer = setInterval(() => void loadStatus(), 2500)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [section])
 
   const fetchNotionDbs = async () => {
     if (!s.notionToken.trim()) {
@@ -65,8 +83,96 @@ export function SettingsV2View({
 
   const up = (patch: Partial<Settings>) => setS((c) => ({ ...c, ...patch }))
   const upLlm = (patch: Partial<Settings['llm']>) => setS((c) => ({ ...c, llm: { ...c.llm, ...patch } }))
+  const upCloud = (patch: Partial<Settings['cloudMirror']>) =>
+    setS((c) => ({ ...c, cloudMirror: { ...c.cloudMirror, ...patch } }))
+
+  const ensureCloudPermission = async (rawEndpoint: string): Promise<boolean> => {
+    try {
+      const origin = new URL(rawEndpoint.trim()).origin + '/*'
+      if (await chrome.permissions.contains({ origins: [origin] })) return true
+      return await chrome.permissions.request({ origins: [origin] })
+    } catch {
+      onNotify('请输入合法的 https:// Worker 端点地址')
+      return false
+    }
+  }
+
+  const testCloudMirror = async () => {
+    if (!s.cloudMirror.endpoint.trim() || !s.cloudMirror.syncApiKey.trim()) {
+      onNotify('请先填写云端 Worker 地址与 Sync API Key')
+      return
+    }
+    if (!(await ensureCloudPermission(s.cloudMirror.endpoint))) {
+      onNotify('未授予云端端点访问权限')
+      return
+    }
+    setCloudBusy(true)
+    try {
+      const res = await bg<{ count: number; tldr_count: number }>({
+        type: 'cloud/test',
+        endpoint: s.cloudMirror.endpoint,
+        syncApiKey: s.cloudMirror.syncApiKey,
+      })
+      if (res.ok && res.data) {
+        onNotify(`连接成功：云端镜像当前共有 ${res.data.count.toLocaleString()} 条热库书签（含 ${res.data.tldr_count.toLocaleString()} 条 TLDR）`)
+        const st = await bg<CloudMirrorState>({ type: 'cloud/status' })
+        if (st.ok && st.data) setCloudState(st.data)
+      } else {
+        onNotify(`连接失败：${res.error}`)
+      }
+    } finally {
+      setCloudBusy(false)
+    }
+  }
+
+  const syncCloudNow = async () => {
+    if (!s.cloudMirror.endpoint.trim() || !s.cloudMirror.syncApiKey.trim()) {
+      onNotify('请先配置并保存云端镜像地址与 Key')
+      return
+    }
+    if (!(await ensureCloudPermission(s.cloudMirror.endpoint))) return
+    await save(s)
+    setCloudBusy(true)
+    try {
+      const res = await bg<CloudMirrorState>({ type: 'cloud/syncNow' })
+      if (res.ok && res.data) {
+        setCloudState(res.data)
+        if (res.data.status === 'error') onNotify(`同步失败：${res.data.lastError}`)
+        else onNotify(`增量同步完成，云端共 ${res.data.remoteCount?.toLocaleString() ?? 0} 条热库书签`)
+      } else {
+        onNotify(`同步失败：${res.error}`)
+      }
+    } finally {
+      setCloudBusy(false)
+    }
+  }
+
+  const fullPushCloud = async () => {
+    if (!s.cloudMirror.endpoint.trim() || !s.cloudMirror.syncApiKey.trim()) {
+      onNotify('请先配置并保存云端镜像地址与 Key')
+      return
+    }
+    if (!(await confirm('将当前全部活跃热库书签分批推送到云端镜像？若首次导入近 2 万条，也可用 mobile/scripts/seed-from-backup.mjs 秒灌。'))) {
+      return
+    }
+    if (!(await ensureCloudPermission(s.cloudMirror.endpoint))) return
+    await save({ ...s, cloudMirror: { ...s.cloudMirror, enabled: true } })
+    const res = await bg({ type: 'cloud/fullSync' })
+    if (res.ok) onNotify('已开始后台全量推送至云端镜像，可在下方查看进度')
+    else onNotify(`启动失败：${res.error}`)
+  }
 
   const doSave = async () => {
+    if (s.cloudMirror.enabled && s.cloudMirror.endpoint.trim()) {
+      try {
+        const origin = new URL(s.cloudMirror.endpoint.trim()).origin + '/*'
+        if (!(await chrome.permissions.contains({ origins: [origin] }))) {
+          await chrome.permissions.request({ origins: [origin] })
+        }
+      } catch {
+        /* ignore invalid URL */
+      }
+    }
     if (s.llm.endpoint.trim()) {
       try {
         const origin = new URL(s.llm.endpoint).origin + '/*'
@@ -102,6 +208,7 @@ export function SettingsV2View({
 
   const tabs: { id: Section; label: string; icon: typeof Sliders }[] = [
     { id: 'general', label: '外观与同步', icon: Sliders },
+    { id: 'cloud', label: '手机端云同步', icon: Smartphone },
     { id: 'notion', label: 'Notion 集成', icon: FileText },
     { id: 'llm', label: 'AI 模型配置', icon: Cpu },
     { id: 'data', label: '热库恢复与备份', icon: Database },
@@ -233,6 +340,32 @@ export function SettingsV2View({
                 style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
               />
             </label>
+            <label className="block text-xs">
+              <span className="mb-1.5 block font-medium" style={{ color: 'var(--muted)' }}>同步翻页最小间隔（秒，推荐 ≥ 3）</span>
+              <input
+                type="number"
+                min={1}
+                max={60}
+                step={0.5}
+                value={s.delayMinSec}
+                onChange={(e) => up({ delayMinSec: Math.max(1, Number(e.target.value) || 3) })}
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+              />
+            </label>
+            <label className="block text-xs">
+              <span className="mb-1.5 block font-medium" style={{ color: 'var(--muted)' }}>同步翻页最大间隔（秒，推荐 8）</span>
+              <input
+                type="number"
+                min={1}
+                max={120}
+                step={0.5}
+                value={s.delayMaxSec}
+                onChange={(e) => up({ delayMaxSec: Math.max(s.delayMinSec, Number(e.target.value) || 8) })}
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+              />
+            </label>
           </div>
 
           <div className="space-y-2 border-t pt-4 text-xs" style={{ borderColor: 'var(--border)' }}>
@@ -253,6 +386,128 @@ export function SettingsV2View({
               <span>批量取消 X 书签前强制二次确认</span>
             </label>
           </div>
+        </div>
+      )}
+
+      {section === 'cloud' && (
+        <div className="v2-card space-y-4 p-4">
+          <div className="text-xs leading-relaxed" style={{ color: 'var(--muted)' }}>
+            将桌面精选 <strong>Hot Library（热库）</strong> 单向增量同步到你自己的 Cloudflare Workers + D1 私有云端镜像，配合 iPhone Safari「添加到主屏幕」免费永久使用 <strong>Mobile Reader</strong>。冷库、时间线帖、Strike 账本与 X Cookie <strong>绝不上传</strong>；Sync API Key 仅存本机，导出备份默认不含。
+          </div>
+
+          <div className="space-y-2 text-xs">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={s.cloudMirror.enabled}
+                onChange={(e) => upCloud({ enabled: e.target.checked })}
+              />
+              <span className="font-medium">启用云端镜像单向同步</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={s.cloudMirror.autoSync}
+                disabled={!s.cloudMirror.enabled}
+                onChange={(e) => upCloud({ autoSync: e.target.checked })}
+              />
+              <span>抓取新书签、导入 TLDR 补丁或修改笔记/标签后自动增量推送（8 秒防抖合并，失败自动重试）</span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <label className="block text-xs">
+              <span className="mb-1.5 block font-medium" style={{ color: 'var(--muted)' }}>
+                Cloudflare Worker 地址
+              </span>
+              <input
+                value={s.cloudMirror.endpoint}
+                onChange={(e) => upCloud({ endpoint: e.target.value })}
+                placeholder="https://x-toolkit-mobile.<your-subdomain>.workers.dev"
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+              />
+            </label>
+            <label className="block text-xs">
+              <span className="mb-1.5 block font-medium" style={{ color: 'var(--muted)' }}>
+                Sync API Key（桌面写入专用令牌）
+              </span>
+              <input
+                type="password"
+                value={s.cloudMirror.syncApiKey}
+                onChange={(e) => upCloud({ syncApiKey: e.target.value })}
+                placeholder="输入你在 wrangler secret put SYNC_API_KEY 设置的密钥"
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t pt-3.5" style={{ borderColor: 'var(--border)' }}>
+            <button
+              type="button"
+              disabled={cloudBusy}
+              onClick={() => void testCloudMirror()}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium hover:border-[var(--accent)] disabled:opacity-45"
+              style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>测试连接</span>
+            </button>
+            <button
+              type="button"
+              disabled={cloudBusy || cloudState?.status === 'syncing'}
+              onClick={() => void syncCloudNow()}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium hover:border-[var(--accent)] disabled:opacity-45"
+              style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${cloudBusy ? 'animate-spin' : ''}`} />
+              <span>立即同步待推队列</span>
+            </button>
+            <button
+              type="button"
+              disabled={cloudBusy || cloudState?.status === 'syncing'}
+              onClick={() => void fullPushCloud()}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium hover:border-[var(--accent)] disabled:opacity-45"
+              style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}
+            >
+              <CloudUpload className="h-3.5 w-3.5" />
+              <span>全量推至云端</span>
+            </button>
+          </div>
+
+          {cloudState && (
+            <div
+              className="rounded-xl border px-3.5 py-2.5 text-xs space-y-1"
+              style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">
+                  同步状态：
+                  {cloudState.status === 'syncing'
+                    ? `推送中 (${cloudState.progressDone ?? 0} / ${cloudState.progressTotal ?? '?'})`
+                    : cloudState.status === 'error'
+                      ? '上次推送失败（已保留待重试队列）'
+                      : '就绪'}
+                </span>
+                <span className="tabular-nums" style={{ color: 'var(--muted)' }}>
+                  云端：{cloudState.remoteCount != null ? `${cloudState.remoteCount.toLocaleString()} 条` : '未知'} · 待推：
+                  {cloudState.pendingUpserts} 新增/更新 / {cloudState.pendingDeletes} 删除
+                </span>
+              </div>
+              {cloudState.lastSyncedAt && (
+                <div style={{ color: 'var(--muted)' }}>
+                  最近同步：{new Date(cloudState.lastSyncedAt).toLocaleString('zh-CN')}
+                </div>
+              )}
+              {cloudState.lastError && (
+                <div className="flex items-center gap-1.5 text-rose-400">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{cloudState.lastError}</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -446,6 +701,13 @@ export function SettingsV2View({
           <div className="rounded-xl border px-4 py-3 text-xs leading-relaxed" style={{ background: 'var(--accent-soft)', borderColor: 'var(--border)' }}>
             <strong>提示：</strong>「从备份恢复」采用<strong>整库替换</strong>模式（确认前会自动为你下载一份本机安全备份）。如需保留全部书签并按领域分层，请导入全量分层备份 <code>full_layered_backup.json</code>；如仅导入精选热库 <code>hot_library_backup.json</code>（约 63 MB），请先在「待清理队列」导入冷库墓碑以防增量同步回灌。
           </div>
+          <TldrPatchPanel
+            onNotify={onNotify}
+            onLibraryChange={() => {
+              setLibraryRev((v) => v + 1)
+              void lib.reload()
+            }}
+          />
           <FullBackupPanel
             onNotify={onNotify}
             onLibraryChange={() => {

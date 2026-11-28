@@ -35,6 +35,22 @@ export interface ThreadItem {
   media: MediaItem[]
 }
 
+/** 结构化长文中文摘要（独立于用户手写 note，通过 Antigravity 离线补丁增量写入或抽屉手动编辑） */
+export interface PostTldr {
+  /** 一句话核心结论（中文，建议 ≤40 字） */
+  summary: string
+  /** 2–4 条关键要点（中文，每条建议 ≤50 字） */
+  points: string[]
+  /** 生成所用模型标识（如 gemini-3.8-flash-lite / flash / manual） */
+  model: string
+  /** 生成或更新时间（毫秒时间戳） */
+  generated_at: number
+  /** 生成时有效源文本的 FNV-1a 64-bit 十六进制指纹，用于检测原文补全变化 */
+  source_hash: string
+  /** 用户手动编辑后置 true（Locked TLDR），默认不被补丁覆盖 */
+  edited_by_user?: boolean
+}
+
 export interface Metrics {
   replies: number
   retweets: number
@@ -86,6 +102,8 @@ export interface Post {
   thread?: ThreadItem[]
   thread_fetched_at?: number
   note?: string
+  /** 长文书签的中文结构化 TLDR（与用户手写 note 严格分离） */
+  tldr?: PostTldr
   /** 首次入库时间 */
   saved_at: number
   /** 最近一次被同步看到的 run id (用于全量同步后检测被移除的书签) */
@@ -185,6 +203,28 @@ export interface NotionDatabaseEntry {
   name: string
 }
 
+export interface CloudMirrorConfig {
+  /** 是否启用移动端云端镜像单向同步（ADR-0002） */
+  enabled: boolean
+  /** Cloudflare Worker 端点根地址，如 https://x-toolkit-mobile.xxx.workers.dev */
+  endpoint: string
+  /** 桌面写入专用 Sync API Key（仅存本机，备份默认不含） */
+  syncApiKey: string
+  /** 本地热库发生增量变动时自动防抖推送至云端镜像 */
+  autoSync: boolean
+}
+
+export interface CloudMirrorState {
+  status: 'idle' | 'syncing' | 'error'
+  lastSyncedAt?: number
+  remoteCount?: number
+  pendingUpserts: number
+  pendingDeletes: number
+  progressDone?: number
+  progressTotal?: number
+  lastError?: string
+}
+
 export interface Settings {
   lang: Lang
   /** UI theme; default dark (X-style) */
@@ -220,6 +260,8 @@ export interface Settings {
   notionDatabaseId: string
   /** v2.1: 可选多个 Notion 数据库列表，支持划词引用批注时自由选择目标库 */
   notionDatabases?: NotionDatabaseEntry[]
+  /** v2.2: 移动阅读端云端镜像单向同步配置 */
+  cloudMirror: CloudMirrorConfig
   llm: LlmConfig
 }
 
@@ -243,6 +285,12 @@ export const DEFAULT_SETTINGS: Settings = {
   notionToken: '',
   notionDatabaseId: '',
   notionDatabases: [],
+  cloudMirror: {
+    enabled: false,
+    endpoint: '',
+    syncApiKey: '',
+    autoSync: true,
+  },
   llm: {
     endpoint: 'https://api.openai.com/v1',
     apiKey: '',
@@ -297,6 +345,10 @@ export type BgRequest =
   | { type: 'foryou/cancelValidate' }
   | { type: 'foryou/decisions' }
   | { type: 'foryou/applyValidation'; validationId: string }
+  | { type: 'cloud/status' }
+  | { type: 'cloud/test'; endpoint?: string; syncApiKey?: string }
+  | { type: 'cloud/syncNow' }
+  | { type: 'cloud/fullSync' }
 
 export interface BgResponse<T = unknown> {
   ok: boolean
@@ -330,6 +382,9 @@ export const STORAGE_KEYS = {
   cleanupDaily: 'bk_cleanup_daily',
   /** v2: Daily Review state { day, ids, reviewedIds } */
   dailyReview: 'bk_daily_review',
+  /** v2.2: Cloud Mirror sync state & pending retry queue */
+  cloudMirrorState: 'bk_cloud_mirror_state',
+  cloudMirrorQueue: 'bk_cloud_mirror_queue',
 } as const
 
 /** v2: X 端安全清理队列行（仅分类标记，须用户手动触发限速执行） */

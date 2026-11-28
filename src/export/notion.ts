@@ -101,6 +101,24 @@ export function buildNotionQuotePayload(input: NotionQuotePayloadInput): Record<
     },
   })
 
+  // 长文 TLDR 摘要（如有）
+  if (post.tldr?.summary?.trim()) {
+    const tldrText = [
+      `TL;DR：${post.tldr.summary.trim()}`,
+      ...(post.tldr.points ?? []).filter((x) => x.trim()).map((x) => `• ${x.trim()}`),
+    ]
+      .join('\n')
+      .slice(0, 1900)
+    children.push({
+      object: 'block',
+      type: 'callout',
+      callout: {
+        icon: { emoji: '✨' },
+        rich_text: [{ type: 'text', text: { content: tldrText } }],
+      },
+    })
+  }
+
   // 选中的引用片段
   if (cleanQuote) {
     children.push({
@@ -240,6 +258,24 @@ export function buildNotionPagePayload(post: Post, databaseId: string): Record<s
       ],
     },
   })
+
+  // TLDR callout (when present)
+  if (post.tldr?.summary?.trim()) {
+    const tldrText = [
+      `TL;DR：${post.tldr.summary.trim()}`,
+      ...(post.tldr.points ?? []).filter((x) => x.trim()).map((x) => `• ${x.trim()}`),
+    ]
+      .join('\n')
+      .slice(0, 1900)
+    children.push({
+      object: 'block',
+      type: 'callout',
+      callout: {
+        icon: { emoji: '✨' },
+        rich_text: [{ type: 'text', text: { content: tldrText } }],
+      },
+    })
+  }
 
   // Main text blocks
   for (const part of chunkText(post.text)) {

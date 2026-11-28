@@ -3,7 +3,7 @@
  *   关键词 "精确短语" -排除词
  *   from:name   since:2024-01-01   until:2024-12-31
  *   folder:名称 / folder:"My Folder" / folder:none
- *   has:image|video|link|quote|media
+ *   has:image|video|link|quote|media|tldr   (-has:tldr / missing:tldr 排除已有 TLDR)
  *   tag:xxx     tag:none|untagged|无   (多个 tag: 为 AND)
  *   is:deleted|unbookmarked|active
  *   source:bookmark|timeline
@@ -13,7 +13,7 @@
 import { authorMarkKind } from '@/strike/lib/author-flags.js'
 
 export type AuthorMarkKind = 'marketing' | 'spam' | 'any'
-export type HasKind = 'image' | 'video' | 'link' | 'quote' | 'media'
+export type HasKind = 'image' | 'video' | 'link' | 'quote' | 'media' | 'tldr'
 export type StatusFilter = 'active' | 'tweet_deleted' | 'unbookmarked'
 export type SourceFilter = 'bookmark' | 'timeline'
 
@@ -26,6 +26,7 @@ export interface ParsedQuery {
   until?: number
   folders: string[]
   has: HasKind[]
+  excludeHas?: HasKind[]
   tags: string[]
   status?: StatusFilter
   source?: SourceFilter
@@ -101,6 +102,7 @@ export function parseQuery(input: string): ParsedQuery {
     from: [],
     folders: [],
     has: [],
+    excludeHas: [],
     tags: [],
     authorMarks: [],
     excludeAuthorMarks: [],
@@ -113,8 +115,8 @@ export function parseQuery(input: string): ParsedQuery {
       negate = true
       tok = tok.slice(1)
     }
-    const m = /^(from|since|until|folder|has|tag|is|source|author|strike):(.*)$/i.exec(tok)
-    if (m && (!negate || m[1].toLowerCase() === 'author' || m[1].toLowerCase() === 'strike')) {
+    const m = /^(from|since|until|folder|has|missing|tag|is|source|author|strike):(.*)$/i.exec(tok)
+    if (m && (!negate || m[1].toLowerCase() === 'author' || m[1].toLowerCase() === 'strike' || m[1].toLowerCase() === 'has')) {
       const key = m[1].toLowerCase()
       const val = unquote(m[2])
       if (!val) continue
@@ -137,14 +139,19 @@ export function parseQuery(input: string): ParsedQuery {
         case 'folder':
           q.folders.push(/^(none|unfiled|无)$/i.test(val) ? NO_FOLDER : val)
           break
-        case 'has': {
+        case 'has':
+        case 'missing': {
           const v = val.toLowerCase()
-          if (v === 'image' || v === 'images' || v === 'photo') q.has.push('image')
-          else if (v === 'video' || v === 'videos') q.has.push('video')
-          else if (v === 'link' || v === 'links' || v === 'url') q.has.push('link')
-          else if (v === 'quote') q.has.push('quote')
-          else if (v === 'media') q.has.push('media')
-          else q.warnings.push(`has:${val}`)
+          let kind: HasKind | null = null
+          if (v === 'image' || v === 'images' || v === 'photo') kind = 'image'
+          else if (v === 'video' || v === 'videos') kind = 'video'
+          else if (v === 'link' || v === 'links' || v === 'url') kind = 'link'
+          else if (v === 'quote') kind = 'quote'
+          else if (v === 'media') kind = 'media'
+          else if (v === 'tldr' || v === 'summary' || v === '摘要') kind = 'tldr'
+          if (!kind) q.warnings.push(`${key}:${val}`)
+          else if (key === 'missing' || negate) (q.excludeHas ??= []).push(kind)
+          else q.has.push(kind)
           break
         }
         case 'tag':

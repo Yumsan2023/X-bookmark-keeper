@@ -28,6 +28,7 @@ interface PostStub {
   has_link: 0 | 1
   has_quote: 0 | 1
   has_article?: 0 | 1
+  has_tldr: 0 | 1
   tags: string[]
   accounts: string[]
   likes: number
@@ -52,6 +53,7 @@ function toStub(p: Post): PostStub {
     has_link: p.has_link,
     has_quote: p.has_quote,
     has_article: p.has_article,
+    has_tldr: p.tldr?.summary?.trim() ? 1 : 0,
     tags: p.tags ?? [],
     accounts: p.accounts ?? [],
     likes: p.metrics?.likes ?? 0,
@@ -81,6 +83,7 @@ function stubAsPost(s: PostStub): Post {
     has_link: s.has_link,
     has_quote: s.has_quote,
     has_article: s.has_article,
+    tldr: s.has_tldr ? { summary: '1', points: [], model: '', generated_at: 0, source_hash: '' } : undefined,
     folder: s.folder,
     tags: s.tags,
     status: s.status,
@@ -305,6 +308,7 @@ export async function pagePostsNoText(opts: PageOpts): Promise<PageResult> {
     parsed.from.length +
       parsed.folders.length +
       parsed.has.length +
+      (parsed.excludeHas?.length ?? 0) +
       parsed.tags.length +
       (parsed.status ? 1 : 0) +
       (parsed.since != null || parsed.until != null ? 1 : 0) +
@@ -312,6 +316,7 @@ export async function pagePostsNoText(opts: PageOpts): Promise<PageResult> {
       (filters.authors?.length ?? 0) +
       (filters.folders?.length ?? 0) +
       (filters.has?.length ?? 0) +
+      (filters.excludeHas?.length ?? 0) +
       (filters.tags?.length ?? 0) +
       (filters.excludeTags?.length ?? 0) +
       (filters.anyTags?.length ?? 0) +
@@ -359,11 +364,12 @@ export async function pagePostsNoText(opts: PageOpts): Promise<PageResult> {
     ord?.field === 'sort_index' &&
     !parsed.from.length &&
     !parsed.has.length &&
+    !(parsed.excludeHas?.length) &&
     !parsed.tags.length &&
     !parsed.excludes.length &&
     parsed.since == null &&
     parsed.until == null &&
-    !(filters.tags?.length || filters.excludeTags?.length || filters.anyTags?.length || filters.accounts?.length || filters.since != null || filters.until != null)
+    !(filters.has?.length || filters.excludeHas?.length || filters.tags?.length || filters.excludeTags?.length || filters.anyTags?.length || filters.accounts?.length || filters.since != null || filters.until != null)
   ) {
     const fname = singleFolders[0]
     let coll = db.posts.where('[folder+sort_index]').between([fname, Dexie.minKey], [fname, Dexie.maxKey])

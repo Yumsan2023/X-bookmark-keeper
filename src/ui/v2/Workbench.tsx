@@ -35,6 +35,9 @@ import {
   MessageSquareQuote,
   Calendar,
   Loader2,
+  Lock,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react'
 import { APP_VERSION } from '@/backup/full'
 import { enqueuePostsForCleanup, getCleanupSummary } from '@/db/cleanup'
@@ -83,6 +86,7 @@ import { SyncRepairView } from './SyncRepairView'
 import { AssistantView } from './assistant/AssistantView'
 import { useJunkAuthors } from './assistant/shared'
 import { SettingsV2View } from './SettingsV2View'
+import { TldrPatchPanel } from './TldrPatchPanel'
 
 type NavView =
   | 'library'
@@ -155,6 +159,10 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
   const [activeYear, setActiveYear] = useState<string>('') // '' = all, '2026', '2025', '2024', 'older'
   const [yearBuckets, setYearBuckets] = useState<YearBucket[]>([])
   const [mediaFilter, setMediaFilter] = useState<'' | 'image' | 'video' | 'link' | 'quote'>('')
+  const [tldrFilter, setTldrFilter] = useState<'' | 'has' | 'missing'>('')
+  const [showTldrInList, setShowTldrInList] = useState<boolean>(() => localStorage.getItem('xt_v2_show_tldr') !== '0')
+  const [expandedTldrIds, setExpandedTldrIds] = useState<Set<string>>(() => new Set())
+  const [tldrModalOpen, setTldrModalOpen] = useState(false)
   const [sort, setSort] = useState<SortKey>('saved_desc')
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState<number>(() => {
@@ -275,6 +283,8 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
       ...(activeAccount ? { accounts: [activeAccount] } : {}),
       ...(viewTags.length ? { tags: viewTags } : {}),
       ...(excludeTags.length ? { excludeTags } : {}),
+      ...(tldrFilter === 'has' ? { has: ['tldr'] } : {}),
+      ...(tldrFilter === 'missing' ? { excludeHas: ['tldr'] } : {}),
     }
 
     let since: number | undefined
@@ -293,7 +303,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
       ...(until != null ? { until } : {}),
     }
     return { fullQuery, baseFilters, filters }
-  }, [view, activeFolder, mediaFilter, debouncedQuery, activeAccount, activeTag, activeYear])
+  }, [view, activeFolder, mediaFilter, tldrFilter, debouncedQuery, activeAccount, activeTag, activeYear])
 
   const loadFeed = useCallback(async () => {
     if (!isFeedView) return
@@ -948,11 +958,30 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
 
               <button
                 type="button"
+                onClick={() => {
+                  const next = !showTldrInList
+                  setShowTldrInList(next)
+                  localStorage.setItem('xt_v2_show_tldr', next ? '1' : '0')
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs hover:bg-[var(--hover)]"
+                style={{
+                  borderColor: showTldrInList ? 'var(--accent)' : 'var(--border)',
+                  background: showTldrInList ? 'var(--accent-soft)' : 'transparent',
+                  color: showTldrInList ? 'var(--accent)' : 'var(--muted)',
+                }}
+                title="显示或隐藏列表中长推文旁的 TLDR 摘要栏"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">TLDR</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowFilters((v) => !v)}
                 className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--hover)]"
                 style={{
-                  borderColor: showFilters || mediaFilter || activeTag ? 'var(--accent)' : 'var(--border)',
-                  color: showFilters || mediaFilter || activeTag ? 'var(--accent)' : 'var(--fg)',
+                  borderColor: showFilters || mediaFilter || tldrFilter || activeTag ? 'var(--accent)' : 'var(--border)',
+                  color: showFilters || mediaFilter || tldrFilter || activeTag ? 'var(--accent)' : 'var(--fg)',
                 }}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -1013,6 +1042,18 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                     <button type="button" onClick={() => void handleExport('csv')} className="flex w-full rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--hover)]">
                       📊 CSV 表格
                     </button>
+                    <div className="my-1 border-t" style={{ borderColor: 'var(--border)' }} />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExportMenu(false)
+                        setTldrModalOpen(true)
+                      }}
+                      className="flex w-full rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--hover)]"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      ✨ 长文 TLDR 队列 / 补丁导入
+                    </button>
                   </div>
                 )}
               </div>
@@ -1039,6 +1080,26 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                 {m === '' ? '全部' : m === 'image' ? '含图' : m === 'video' ? '视频' : m === 'link' ? '外链' : '引用'}
               </button>
             ))}
+            <span className="ml-2" style={{ color: 'var(--muted)' }}>TLDR：</span>
+            {([
+              { id: '', label: '全部' },
+              { id: 'has', label: '已有 TLDR' },
+              { id: 'missing', label: '无 TLDR' },
+            ] as const).map((t) => (
+              <button
+                key={t.id || 'all'}
+                type="button"
+                onClick={() => { setTldrFilter(t.id); setPage(0) }}
+                className="rounded-full border px-2.5 py-0.5"
+                style={{
+                  background: tldrFilter === t.id ? 'var(--accent-soft)' : 'transparent',
+                  borderColor: tldrFilter === t.id ? 'var(--accent)' : 'var(--border)',
+                  color: tldrFilter === t.id ? 'var(--accent)' : 'var(--muted)',
+                }}
+              >
+                {t.label}
+              </button>
+            ))}
             {lib.tags.length > 0 && (
               <>
                 <span className="ml-2" style={{ color: 'var(--muted)' }}>标签：</span>
@@ -1055,10 +1116,10 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                 </select>
               </>
             )}
-            {(activeFolder || activeAccount || activeTag || mediaFilter || query) && (
+            {(activeFolder || activeAccount || activeTag || mediaFilter || tldrFilter || query) && (
               <button
                 type="button"
-                onClick={() => { setActiveFolder(''); setActiveAccount(''); setActiveTag(''); setMediaFilter(''); setQuery(''); setPage(0) }}
+                onClick={() => { setActiveFolder(''); setActiveAccount(''); setActiveTag(''); setMediaFilter(''); setTldrFilter(''); setQuery(''); setPage(0) }}
                 className="ml-auto text-xs hover:underline"
                 style={{ color: 'var(--accent)' }}
               >
@@ -1319,6 +1380,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                           setActiveTag('')
                           setActiveYear('')
                           setMediaFilter('')
+                          setTldrFilter('')
                           setPage(0)
                         }}
                         className="rounded-xl border px-4 py-2 text-xs font-medium hover:border-[var(--accent)]"
@@ -1379,8 +1441,15 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                                 })()}
                               </span>
                             </td>
-                            <td className="max-w-md truncate p-2.5">
-                              {post.text ? <HighlightText text={post.text} terms={highlightTerms} /> : '(无文本)'}
+                            <td className="max-w-md p-2.5">
+                              <div className="truncate">
+                                {post.text ? <HighlightText text={post.text} terms={highlightTerms} /> : '(无文本)'}
+                              </div>
+                              {showTldrInList && post.tldr?.summary && (
+                                <div className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--accent)' }}>
+                                  ✨ <HighlightText text={post.tldr.summary} terms={highlightTerms} />
+                                </div>
+                              )}
                             </td>
                             <td className="p-2.5">
                               {post.folder && (
@@ -1501,41 +1570,104 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                           </div>
                         </div>
 
-                        <div className="flex gap-2.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="line-clamp-3 whitespace-pre-wrap break-words text-[13px] leading-snug">
-                              {post.text ? <HighlightText text={post.text} terms={highlightTerms} /> : <span style={{ color: 'var(--muted)' }}>(无正文)</span>}
-                            </div>
-                            {(() => {
-                              const matchCtx = findMatchedSnippet(post, highlightTerms)
-                              if (!matchCtx) return null
-                              return (
-                                <div
-                                  className="mt-1.5 line-clamp-2 rounded-lg border px-2 py-1 text-[11px] leading-snug"
-                                  style={{ background: 'rgba(250, 204, 21, 0.08)', borderColor: 'rgba(234, 179, 8, 0.35)', color: 'var(--fg)' }}
-                                >
-                                  <span className="mr-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
-                                    命中({matchCtx.source}):
-                                  </span>
-                                  <HighlightText text={matchCtx.snippet} terms={highlightTerms} />
-                                </div>
-                              )
-                            })()}
-                            {post.quoted?.article_title && (
-                              <div className="mt-1.5 truncate rounded-lg border px-2 py-0.5 text-[11px]" style={{ background: 'var(--card-2)', borderColor: 'var(--border)', color: 'var(--accent)' }}>
-                                📄 <HighlightText text={post.quoted.article_title} terms={highlightTerms} />
+                        <div className={`flex flex-col gap-2.5 ${showTldrInList && post.tldr?.summary && mode === 'full' ? 'md:flex-row' : ''}`}>
+                          <div className="flex min-w-0 flex-1 gap-2.5">
+                            <div className="min-w-0 flex-1">
+                              <div className="line-clamp-3 whitespace-pre-wrap break-words text-[13px] leading-snug">
+                                {post.text ? <HighlightText text={post.text} terms={highlightTerms} /> : <span style={{ color: 'var(--muted)' }}>(无正文)</span>}
                               </div>
+                              {(() => {
+                                const matchCtx = findMatchedSnippet(post, highlightTerms)
+                                if (!matchCtx) return null
+                                return (
+                                  <div
+                                    className="mt-1.5 line-clamp-2 rounded-lg border px-2 py-1 text-[11px] leading-snug"
+                                    style={{ background: 'rgba(250, 204, 21, 0.08)', borderColor: 'rgba(234, 179, 8, 0.35)', color: 'var(--fg)' }}
+                                  >
+                                    <span className="mr-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
+                                      命中({matchCtx.source}):
+                                    </span>
+                                    <HighlightText text={matchCtx.snippet} terms={highlightTerms} />
+                                  </div>
+                                )
+                              })()}
+                              {post.quoted?.article_title && (
+                                <div className="mt-1.5 truncate rounded-lg border px-2 py-0.5 text-[11px]" style={{ background: 'var(--card-2)', borderColor: 'var(--border)', color: 'var(--accent)' }}>
+                                  📄 <HighlightText text={post.quoted.article_title} terms={highlightTerms} />
+                                </div>
+                              )}
+                            </div>
+                            {thumb && (
+                              <img
+                                src={thumb}
+                                alt=""
+                                loading="lazy"
+                                className="h-16 w-16 shrink-0 rounded-lg border object-cover"
+                                style={{ borderColor: 'var(--border)' }}
+                              />
                             )}
                           </div>
-                          {thumb && (
-                            <img
-                              src={thumb}
-                              alt=""
-                              loading="lazy"
-                              className="h-16 w-16 shrink-0 rounded-lg border object-cover"
-                              style={{ borderColor: 'var(--border)' }}
-                            />
-                          )}
+
+                          {showTldrInList && post.tldr?.summary && (() => {
+                            const isExpanded = expandedTldrIds.has(post.tweet_id)
+                            const points = post.tldr.points ?? []
+                            return (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className={`order-first rounded-xl border px-2.5 py-2 text-[12px] leading-snug ${mode === 'full' ? 'md:order-last md:w-[40%] md:max-w-[290px] md:shrink-0' : ''}`}
+                                style={{
+                                  background: 'color-mix(in srgb, var(--accent) 8%, var(--surface))',
+                                  borderColor: 'color-mix(in srgb, var(--accent) 28%, var(--border))',
+                                }}
+                              >
+                                <div className="mb-1 flex items-center justify-between gap-1 text-[10.5px] font-semibold" style={{ color: 'var(--accent)' }}>
+                                  <span className="inline-flex items-center gap-1">
+                                    <Sparkles className="h-3 w-3" />
+                                    <span>TL;DR</span>
+                                    {post.tldr.edited_by_user && (
+                                      <span title="人工锁定摘要">
+                                        <Lock className="h-2.5 w-2.5 text-emerald-400" />
+                                      </span>
+                                    )}
+                                  </span>
+                                  {points.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        setExpandedTldrIds((prev) => {
+                                          const next = new Set(prev)
+                                          if (next.has(post.tweet_id)) next.delete(post.tweet_id)
+                                          else next.add(post.tweet_id)
+                                          return next
+                                        })
+                                      }}
+                                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-normal hover:bg-[var(--hover)]"
+                                      style={{ color: 'var(--muted)' }}
+                                    >
+                                      <span>{isExpanded ? '收起' : `${points.length} 要点`}</span>
+                                      {isExpanded ? <ChevronUp className="h-2.5 w-2.5" /> : <ChevronDown className="h-2.5 w-2.5" />}
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="font-medium break-words" style={{ color: 'var(--fg)' }}>
+                                  <HighlightText text={post.tldr.summary} terms={highlightTerms} />
+                                </div>
+                                {isExpanded && points.length > 0 && (
+                                  <ul className="mt-1.5 space-y-1 border-t pt-1.5 text-[11px] leading-snug" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
+                                    {points.map((pt, i) => (
+                                      <li key={i} className="flex gap-1.5">
+                                        <span className="shrink-0" style={{ color: 'var(--accent)' }}>•</span>
+                                        <span className="min-w-0 flex-1 break-words">
+                                          <HighlightText text={pt} terms={highlightTerms} />
+                                        </span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </div>
 
                         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1.5 text-[11px]" style={{ borderTop: '1px solid var(--row-border)' }}>
@@ -1802,6 +1934,40 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
         syncedInRun={progress?.status === 'done' && progress.mode === 'full' ? progress.fetched : undefined}
         lastSyncAt={progress?.status === 'done' && progress.mode === 'full' ? progress.updated_at : undefined}
       />
+
+      {/* TLDR QUEUE EXPORT & PATCH IMPORT MODAL */}
+      {tldrModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          onClick={() => setTldrModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl border p-5 shadow-2xl"
+            style={{ background: 'var(--card)', borderColor: 'var(--border-strong)', color: 'var(--fg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="text-sm font-semibold">长文 TLDR 批跑与补丁管理</div>
+              <button
+                type="button"
+                onClick={() => setTldrModalOpen(false)}
+                className="rounded-lg p-1 hover:bg-[var(--hover)]"
+                style={{ color: 'var(--muted)' }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <TldrPatchPanel
+              compact
+              onNotify={notify}
+              onLibraryChange={() => {
+                void lib.reload()
+                void loadFeed()
+              }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

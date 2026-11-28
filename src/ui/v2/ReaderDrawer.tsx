@@ -18,10 +18,15 @@ import {
   Plus,
   Loader2,
   Quote,
+  Sparkles,
+  Lock,
+  Unlock,
+  Pencil,
 } from 'lucide-react'
 import { needsDirectArticleRepair, needsQuotedArticleRepair } from '@/api/parser'
 import { db } from '@/db/db'
 import { addTags, moveToFolder, removeTags, setNote } from '@/db/posts'
+import { clearPostTldr, saveUserTldr, setTldrLocked } from '@/db/tldr'
 import { enqueuePostsForCleanup } from '@/db/cleanup'
 import { postToMarkdown } from '@/export/markdown'
 import { bumpDbVersion } from '@/shared/storage'
@@ -234,6 +239,9 @@ export function ReaderDrawer({
   const [copied, setCopied] = useState(false)
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [tldrEditing, setTldrEditing] = useState(false)
+  const [tldrSummaryDraft, setTldrSummaryDraft] = useState('')
+  const [tldrPointsDraft, setTldrPointsDraft] = useState('')
 
   // Antigravity-style highlight-to-quote + annotation + multi-DB Notion sync
   const [selectionPill, setSelectionPill] = useState<{ text: string; top: number; left: number } | null>(null)
@@ -269,6 +277,9 @@ export function ReaderDrawer({
     setSelectionPill(null)
     setQuoteModalOpen(false)
     setLastNotionUrl('')
+    setTldrEditing(false)
+    setTldrSummaryDraft(post?.tldr?.summary ?? '')
+    setTldrPointsDraft((post?.tldr?.points ?? []).join('\n'))
   }, [post?.tweet_id])
 
   // 灯箱或引用弹窗打开时优先截获 Esc 仅关闭当前浮层，避免误关底下的阅读抽屉并丢失草稿
@@ -480,6 +491,42 @@ export function ReaderDrawer({
     onNotify('已归入「待清理」并加入 X 端安全清理队列（未删除原书签）')
   }
 
+  const openTldrEditor = () => {
+    setTldrSummaryDraft(post.tldr?.summary ?? '')
+    setTldrPointsDraft((post.tldr?.points ?? []).join('\n'))
+    setTldrEditing(true)
+  }
+
+  const handleSaveTldr = async () => {
+    const summary = tldrSummaryDraft.trim()
+    const points = tldrPointsDraft
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+      .filter(Boolean)
+    const updated = await saveUserTldr(post.tweet_id, summary, points)
+    setTldrEditing(false)
+    if (updated) onPostUpdated?.(updated)
+    onChanged()
+    onNotify(summary ? 'TLDR 已保存并自动锁定（后续补丁不会覆盖）' : '已清除该条目的 TLDR')
+  }
+
+  const handleToggleTldrLock = async () => {
+    if (!post.tldr) return
+    const nextLocked = !post.tldr.edited_by_user
+    const updated = await setTldrLocked(post.tweet_id, nextLocked)
+    if (updated) onPostUpdated?.(updated)
+    onChanged()
+    onNotify(nextLocked ? '已锁定 TLDR，后续补丁不会覆盖' : '已解除锁定，允许后续补丁按需更新')
+  }
+
+  const handleClearTldr = async () => {
+    const updated = await clearPostTldr(post.tweet_id)
+    setTldrEditing(false)
+    if (updated) onPostUpdated?.(updated)
+    onChanged()
+    onNotify('已清除该条目的 TLDR')
+  }
+
   const createdStr = post.created_at ? new Date(post.created_at).toLocaleString() : ''
 
   return (
@@ -651,6 +698,149 @@ export function ReaderDrawer({
                 <span>{busy ? '抓取中...' : '抓取文章全文'}</span>
               </button>
             </div>
+          )}
+
+          {/* Pinned Long-form TLDR Card (editable + lockable) */}
+          {(post.tldr?.summary || tldrEditing) ? (
+            <div
+              className="mb-4 rounded-xl border p-3.5"
+              style={{
+                background: 'color-mix(in srgb, var(--accent) 8%, var(--card))',
+                borderColor: 'color-mix(in srgb, var(--accent) 35%, var(--border))',
+              }}
+            >
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>TL;DR 长文摘要</span>
+                  {post.tldr?.model && (
+                    <span
+                      className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                      style={{ background: 'var(--surface-2)', color: 'var(--muted)' }}
+                    >
+                      {post.tldr.model}
+                    </span>
+                  )}
+                  {post.tldr?.edited_by_user && (
+                    <span
+                      className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400"
+                      title="人工锁定摘要：默认不会被后续 TLDR 补丁覆盖"
+                    >
+                      <Lock className="h-2.5 w-2.5" /> 已锁定
+                    </span>
+                  )}
+                </div>
+                {!tldrEditing && post.tldr && (
+                  <div className="flex items-center gap-1 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={openTldrEditor}
+                      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 hover:border-[var(--accent)]"
+                      style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}
+                      title="编辑摘要（保存后自动锁定）"
+                    >
+                      <Pencil className="h-2.5 w-2.5" /> 编辑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleTldrLock()}
+                      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 hover:border-[var(--accent)]"
+                      style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--muted)' }}
+                      title={post.tldr.edited_by_user ? '解锁（允许补丁更新）' : '锁定（防止补丁覆盖）'}
+                    >
+                      {post.tldr.edited_by_user ? <Unlock className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleClearTldr()}
+                      className="inline-flex items-center rounded-md border px-1.5 py-0.5 hover:border-rose-500/50 hover:text-rose-400"
+                      style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--muted)' }}
+                      title="清除此条 TLDR"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {tldrEditing ? (
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="mb-1 text-[11px]" style={{ color: 'var(--muted)' }}>一句话核心结论</div>
+                    <input
+                      value={tldrSummaryDraft}
+                      onChange={(e) => setTldrSummaryDraft(e.target.value)}
+                      placeholder="用一句话概括核心观点..."
+                      className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
+                      style={{ background: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--fg)' }}
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[11px]" style={{ color: 'var(--muted)' }}>关键要点（每行一条，2–4 条）</div>
+                    <textarea
+                      rows={4}
+                      value={tldrPointsDraft}
+                      onChange={(e) => setTldrPointsDraft(e.target.value)}
+                      placeholder={'要点一\n要点二\n要点三'}
+                      className="w-full resize-y rounded-lg border p-2 text-xs leading-relaxed outline-none focus:border-[var(--accent)]"
+                      style={{ background: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--fg)' }}
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTldrEditing(false)}
+                      className="rounded-lg border px-2.5 py-1 text-xs"
+                      style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveTldr()}
+                      className="rounded-lg px-3 py-1 text-xs font-semibold"
+                      style={{ background: 'var(--primary-btn-bg)', color: 'var(--primary-btn-fg)' }}
+                    >
+                      保存并锁定
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                post.tldr && (
+                  <div className="space-y-2 text-[13px] leading-relaxed">
+                    <div className="font-semibold" style={{ color: 'var(--fg)' }}>
+                      <HighlightText text={post.tldr.summary} terms={highlightTerms} />
+                    </div>
+                    {post.tldr.points.length > 0 && (
+                      <ul className="space-y-1 pl-1 text-xs leading-relaxed" style={{ color: 'var(--fg)' }}>
+                        {post.tldr.points.map((pt, i) => (
+                          <li key={i} className="flex gap-2">
+                            <span className="shrink-0" style={{ color: 'var(--accent)' }}>•</span>
+                            <span className="min-w-0 flex-1 break-words">
+                              <HighlightText text={pt} terms={highlightTerms} />
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )
+              )}
+            </div>
+          ) : (
+            (post.text.length >= 600 || post.has_article === 1) && (
+              <div className="mb-3 flex items-center justify-between rounded-lg border border-dashed px-3 py-1.5 text-[11px]" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
+                <span>该长文尚未生成 TLDR（可在「导出 → TLDR 队列/补丁」批量跑）</span>
+                <button
+                  type="button"
+                  onClick={openTldrEditor}
+                  className="shrink-0 font-medium hover:underline"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  + 手动写 TLDR
+                </button>
+              </div>
+            )
           )}
 
           {/* Main Text (with inline markdown images, headings, blockquotes, lists & clickable links) */}

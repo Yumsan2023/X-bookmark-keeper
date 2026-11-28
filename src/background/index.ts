@@ -4,6 +4,7 @@ import { installDnrRules } from './dnr'
 import { client, handleMessage, recoverInterrupted, runForYouBookmarkQueue, startSync } from './messaging'
 import { handleAssistantMessage, initAssistant, isAssistantMessage } from '@/assistant/background'
 import { runXActions } from './actions'
+import { CLOUD_MIRROR_ALARM, flushCloudMirrorQueue } from '@/cloud/sync-queue'
 import type { BgRequest } from '@/shared/types'
 
 function isStrikeMessage(msg: unknown): msg is { type: string } {
@@ -35,6 +36,7 @@ chrome.runtime.onMessage.addListener((msg: BgRequest, sender, sendResponse) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'bk-resume') void startSync('resume')
+  if (alarm.name === CLOUD_MIRROR_ALARM) void flushCloudMirrorQueue()
 })
 
 chrome.runtime.onInstalled.addListener(async () => {

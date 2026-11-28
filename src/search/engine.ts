@@ -16,6 +16,7 @@ export interface Filters {
   /** NO_FOLDER 表示未归类 */
   folders?: string[]
   has?: HasKind[]
+  excludeHas?: HasKind[]
   /** Every listed tag must be present (AND). Query `tag:` uses this too. */
   tags?: string[]
   /** Exclude posts carrying any of these tags (e.g. Long Post = tag:长文章 excluding X文章). */
@@ -81,6 +82,8 @@ function toDoc(p: Post): IndexDoc {
       p.quoted?.text,
       p.quoted?.article_text,
       p.note,
+      p.tldr?.summary,
+      ...(p.tldr?.points ?? []),
       ...(p.thread ?? []).map((t) => t.text),
       ...(p.urls ?? []),
     ]
@@ -94,6 +97,8 @@ const INDEX_OPTS = {
   storeFields: [] as string[],
   idField: 'id',
   tokenize,
+  // 禁用 MiniSearch 异步 autoVacuum，防止增量 discard/add 并发遍历前缀树抛 Cannot read properties of undefined (reading 'keys')
+  autoVacuum: false,
   searchOptions: { tokenize, boost: { tags: 2, author: 1.5, text: 1, folder: 1, extra: 0.6 } },
 }
 
@@ -115,6 +120,8 @@ function searchableText(p: Post): string {
     p.quoted?.text,
     p.quoted?.article_text,
     p.note,
+    p.tldr?.summary,
+    ...(p.tldr?.points ?? []),
     ...(p.thread ?? []).map((t) => t.text),
     ...(p.urls ?? []),
   ]
@@ -151,8 +158,19 @@ export function matchesFilters(p: Post, q: ParsedQuery, f: Filters = {}): boolea
   if (q.folders.length && !folderOk(q.folders)) return false
   if (f.folders?.length && !folderOk(f.folders)) return false
   const hasOk = (k: HasKind) =>
-    k === 'image' ? !!p.has_image : k === 'video' ? !!p.has_video : k === 'link' ? !!p.has_link : k === 'quote' ? !!p.has_quote : !!(p.has_image || p.has_video)
+    k === 'image'
+      ? !!p.has_image
+      : k === 'video'
+        ? !!p.has_video
+        : k === 'link'
+          ? !!p.has_link
+          : k === 'quote'
+            ? !!p.has_quote
+            : k === 'tldr'
+              ? !!(p.tldr && p.tldr.summary.trim().length > 0)
+              : !!(p.has_image || p.has_video)
   for (const k of [...q.has, ...(f.has ?? [])]) if (!hasOk(k)) return false
+  for (const k of [...(q.excludeHas ?? []), ...(f.excludeHas ?? [])]) if (hasOk(k)) return false
   const tags = (p.tags ?? []).map((t) => t.toLowerCase())
   const required = [...q.tags, ...(f.tags ?? [])]
   if (required.includes(NO_TAG) && tags.length > 0) return false

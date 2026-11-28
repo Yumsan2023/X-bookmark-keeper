@@ -30,6 +30,9 @@ export function postsToSelfContainedHtml(posts: Post[], title = 'X Bookmarks Arc
     tags: p.tags || [],
     accounts: p.accounts || [],
     note: p.note || '',
+    tldr: p.tldr?.summary?.trim()
+      ? { summary: p.tldr.summary.trim(), points: p.tldr.points || [], model: p.tldr.model || '' }
+      : null,
     metrics: p.metrics,
     media: (p.media || []).map((m) => ({ type: m.type, url: m.url, video_url: m.video_url || '', alt: m.alt || '' })),
     quoted: p.quoted
@@ -73,6 +76,10 @@ main{max-width:980px;margin:20px auto;padding:0 20px 60px;display:grid;gap:14px}
 .chip{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--chip);color:var(--fg)}
 .chip.folder{background:color-mix(in srgb,var(--accent) 18%,var(--card));color:var(--accent)}
 .note{margin-top:10px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,#f59e0b 12%,var(--card));font-size:13px}
+.tldr{margin:8px 0 10px;padding:10px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--border));background:color-mix(in srgb,var(--accent) 10%,var(--card));font-size:13px}
+.tldr-title{font-weight:600;color:var(--accent);margin-bottom:4px}
+.tldr ul{margin:6px 0 0;padding-left:18px}
+.tldr li{margin:2px 0}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .pager{display:flex;justify-content:center;gap:10px;margin-top:16px}
 </style>
@@ -110,7 +117,7 @@ function render(){
   const filtered = POSTS.filter(p => {
     if (folder && p.folder !== folder) return false;
     if (!kw) return true;
-    const hay = (p.name+' '+p.handle+' '+p.text+' '+(p.quoted?.text||'')+' '+(p.quoted?.article_title||'')+' '+(p.quoted?.article_text||'')+' '+p.note+' '+p.tags.join(' ')).toLowerCase();
+    const hay = (p.name+' '+p.handle+' '+p.text+' '+(p.tldr?.summary||'')+' '+((p.tldr?.points||[]).join(' '))+' '+(p.quoted?.text||'')+' '+(p.quoted?.article_title||'')+' '+(p.quoted?.article_text||'')+' '+p.note+' '+p.tags.join(' ')).toLowerCase();
     return kw.split(/\\s+/).every(t => hay.includes(t));
   });
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -119,11 +126,12 @@ function render(){
   statsEl.textContent = '共 ' + filtered.length + ' / ' + POSTS.length + ' 条书签 · 第 ' + (page + 1) + ' / ' + totalPages + ' 页';
   listEl.innerHTML = slice.map(p => {
     const dt = p.created_at ? new Date(p.created_at).toISOString().slice(0,10) : '';
+    const tldrHtml = p.tldr ? '<div class="tldr"><div class="tldr-title">✨ TL;DR · '+esc(p.tldr.summary)+'</div>'+(p.tldr.points&&p.tldr.points.length?'<ul>'+p.tldr.points.map(pt=>'<li>'+esc(pt)+'</li>').join('')+'</ul>':'')+'</div>' : '';
     const threadHtml = p.thread.map((t,i) => '<div class="thread-part"><strong>'+(i+2)+'/'+(p.thread.length+1)+'</strong> '+esc(t.text)+'</div>').join('');
     const quotedHtml = p.quoted ? '<div class="quoted"><strong>'+esc(p.quoted.name)+' (@'+esc(p.quoted.handle)+')</strong>'+(p.quoted.article_title?'<div style="font-weight:600;margin:4px 0">📄 '+esc(p.quoted.article_title)+'</div>':'')+'<div class="text">'+esc(p.quoted.article_text||p.quoted.text)+'</div></div>' : '';
     const mediaHtml = p.media.length ? '<div class="media">'+p.media.map(m => '<a href="'+esc(m.video_url||m.url)+'" target="_blank" rel="noreferrer"><img loading="lazy" src="'+esc(m.url)+'" alt="'+esc(m.alt)+'"/></a>').join('')+'</div>' : '';
     const chips = [p.folder ? '<span class="chip folder">'+esc(p.folder)+'</span>' : '', ...p.tags.map(t => '<span class="chip">#'+esc(t)+'</span>')].filter(Boolean).join('');
-    return '<article class="card"><div class="head"><div><span class="author">'+esc(p.name)+'</span><span class="handle">@'+esc(p.handle)+'</span></div><div class="date">'+dt+' · <a href="'+esc(p.url)+'" target="_blank" rel="noreferrer">原文 ↗</a></div></div><div class="text">'+esc(p.text)+'</div>'+threadHtml+quotedHtml+mediaHtml+(p.note?'<div class="note">📝 '+esc(p.note)+'</div>':'')+'<div class="chips">'+chips+'</div><div class="meta-row" style="margin-top:8px"><span>❤️ '+(p.metrics?.likes||0)+'</span><span>🔖 '+(p.metrics?.bookmarks||0)+'</span><span>👀 '+(p.metrics?.views||0)+'</span></div></article>';
+    return '<article class="card"><div class="head"><div><span class="author">'+esc(p.name)+'</span><span class="handle">@'+esc(p.handle)+'</span></div><div class="date">'+dt+' · <a href="'+esc(p.url)+'" target="_blank" rel="noreferrer">原文 ↗</a></div></div>'+tldrHtml+'<div class="text">'+esc(p.text)+'</div>'+threadHtml+quotedHtml+mediaHtml+(p.note?'<div class="note">📝 '+esc(p.note)+'</div>':'')+'<div class="chips">'+chips+'</div><div class="meta-row" style="margin-top:8px"><span>❤️ '+(p.metrics?.likes||0)+'</span><span>🔖 '+(p.metrics?.bookmarks||0)+'</span><span>👀 '+(p.metrics?.views||0)+'</span></div></article>';
   }).join('');
   pagerEl.innerHTML = totalPages > 1 ? '<button id="prev"'+(page<=0?' disabled':'')+'>上一页</button><button id="next"'+(page>=totalPages-1?' disabled':'')+'>下一页</button>' : '';
   const prev = document.getElementById('prev'); if (prev) prev.onclick = () => { page--; render(); window.scrollTo(0,0); };

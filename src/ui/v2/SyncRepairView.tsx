@@ -1,16 +1,22 @@
 import { useEffect, useState } from 'react'
 import { RefreshCw, Zap, Wrench, CheckCircle2, AlertTriangle, ChevronDown, ChevronRight, Pause } from 'lucide-react'
 import { needsDirectArticleRepair, needsQuotedArticleRepair } from '@/api/parser'
-import { db } from '@/db/db'
-import { STORAGE_KEYS, type Post, type Settings } from '@/shared/types'
+import { iteratePostsBatches } from '@/db/query'
+import { yieldToMain } from '@/search/engine'
+import { STORAGE_KEYS, type Settings } from '@/shared/types'
 import { bg, useAuthInfo, useProgress, useTask } from '../hooks'
 import { SyncView } from '../components/SyncView'
 
+interface CandidateItem {
+  tweet_id: string
+  bookmarks: number
+}
+
 interface RepairCandidates {
-  directArticles: Post[]
-  quotedArticles: Post[]
-  truncated: Post[]
-  tcoLinks: Post[]
+  directArticles: CandidateItem[]
+  quotedArticles: CandidateItem[]
+  truncated: CandidateItem[]
+  tcoLinks: CandidateItem[]
 }
 
 const TCO_RE = /https?:\/\/t\.co\/[A-Za-z0-9]+/
@@ -54,33 +60,37 @@ export function SyncRepairView({
   const scanIncomplete = async () => {
     setScanning(true)
     try {
-      const all = await db.posts.where('status').equals('active').toArray()
-      const directArticles: Post[] = []
-      const quotedArticles: Post[] = []
-      const truncated: Post[] = []
-      const tcoLinks: Post[] = []
-      for (const p of all) {
-        if (skipChecked && p.article_checked_at) continue
-        const s = (p.text || '').trim()
-        const directNeedsImg = p.has_article === 1 && !p.article_fetched_at && (p.media?.length ?? 0) === 0
-        if (needsDirectArticleRepair(p) || directNeedsImg) {
-          directArticles.push(p)
+      const directArticles: CandidateItem[] = []
+      const quotedArticles: CandidateItem[] = []
+      const truncated: CandidateItem[] = []
+      const tcoLinks: CandidateItem[] = []
+      for await (const batch of iteratePostsBatches(2000)) {
+        for (const p of batch) {
+          if (p.status !== 'active') continue
+          if (skipChecked && p.article_checked_at) continue
+          const item: CandidateItem = { tweet_id: p.tweet_id, bookmarks: p.metrics?.bookmarks ?? 0 }
+          const s = (p.text || '').trim()
+          const directNeedsImg = p.has_article === 1 && !p.article_fetched_at && (p.media?.length ?? 0) === 0
+          if (needsDirectArticleRepair(p) || directNeedsImg) {
+            directArticles.push(item)
+          }
+          const quotedNeedsImg =
+            !!(p.quoted?.article_title || p.quoted?.article_id) &&
+            !(p.quoted?.media?.length || (p.quoted?.article_text || '').includes('!['))
+          if (needsQuotedArticleRepair(p.quoted) || quotedNeedsImg) {
+            quotedArticles.push(item)
+          }
+          if (s.length >= 220 && s.length <= 360 && (s.endsWith('…') || s.endsWith('...')) && !p.has_article) {
+            truncated.push(item)
+          }
+          if (TCO_RE.test(s) || (p.urls ?? []).some((u) => u.includes('t.co/'))) {
+            tcoLinks.push(item)
+          }
         }
-        const quotedNeedsImg =
-          !!(p.quoted?.article_title || p.quoted?.article_id) &&
-          !(p.quoted?.media?.length || (p.quoted?.article_text || '').includes('!['))
-        if (needsQuotedArticleRepair(p.quoted) || quotedNeedsImg) {
-          quotedArticles.push(p)
-        }
-        if (s.length >= 220 && s.length <= 360 && (s.endsWith('…') || s.endsWith('...')) && !p.has_article) {
-          truncated.push(p)
-        }
-        if (TCO_RE.test(s) || (p.urls ?? []).some((u) => u.includes('t.co/'))) {
-          tcoLinks.push(p)
-        }
+        await yieldToMain()
       }
       // 优先补全收藏数更高的高价值文章
-      const byBookmarks = (a: Post, b: Post) => (b.metrics?.bookmarks ?? 0) - (a.metrics?.bookmarks ?? 0)
+      const byBookmarks = (a: CandidateItem, b: CandidateItem) => b.bookmarks - a.bookmarks
       directArticles.sort(byBookmarks)
       quotedArticles.sort(byBookmarks)
       truncated.sort(byBookmarks)
@@ -90,9 +100,9 @@ export function SyncRepairView({
     }
   }
 
-  const startRepair = async (posts: Post[], label: string) => {
-    if (!posts.length) return
-    const batch = posts.slice(0, batchSize).map((p) => p.tweet_id)
+  const startRepair = async (items: CandidateItem[], label: string) => {
+    if (!items.length) return
+    const batch = items.slice(0, batchSize).map((p) => p.tweet_id)
     const r = await bg({ type: 'repair/incomplete', tweetIds: batch })
     onNotify(r.ok ? `已启动「${label}」全文与配图补全（本批 ${batch.length} 条，安全限速，遇 429 自动熔断）` : `启动失败：${r.error}`)
   }
@@ -100,14 +110,14 @@ export function SyncRepairView({
   const startCombinedArticles = async () => {
     if (!candidates) return
     const seen = new Set<string>()
-    const combined: Post[] = []
+    const combined: CandidateItem[] = []
     for (const p of [...candidates.directArticles, ...candidates.quotedArticles]) {
       if (!seen.has(p.tweet_id)) {
         seen.add(p.tweet_id)
         combined.push(p)
       }
     }
-    combined.sort((a, b) => (b.metrics?.bookmarks ?? 0) - (a.metrics?.bookmarks ?? 0))
+    combined.sort((a, b) => b.bookmarks - a.bookmarks)
     await startRepair(combined, '全库残缺 X 文章（直接 + 引用）')
   }
 

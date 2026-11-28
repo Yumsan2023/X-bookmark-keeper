@@ -178,16 +178,22 @@ export function useLibrary(): Library {
         // 节流 2.5s; 若同步正在高速翻页则只刷新总数，避免每页都全表重算标签/Stub 造成卡顿
         timer.current = setTimeout(() => {
           void (async () => {
-            const progRes = await chrome.storage.local.get(STORAGE_KEYS.progress).catch(() => ({} as Record<string, any>))
+            const progRes = await chrome.storage.local
+              .get([STORAGE_KEYS.progress, STORAGE_KEYS.task])
+              .catch(() => ({} as Record<string, any>))
             const prog = progRes[STORAGE_KEYS.progress]
-            // 仅当同步处于 running 且 30 秒内有心跳更新时才跳过重刷，避免残留僵尸进度卡死界面刷新
-            const syncRunning = prog?.status === 'running' && Date.now() - Number(prog.updated_at ?? 0) < 30_000
-            invalidateStubCache()
-            const totalCount = await countPosts()
-            if (syncRunning) {
+            const activeTask = progRes[STORAGE_KEYS.task]
+            const now = Date.now()
+            // 仅当同步或长任务（批量补全/清理/Notion 推送）处于 running 且 30 秒内有心跳更新时才跳过重刷，防 6 万条全表重扫 OOM
+            const syncRunning = prog?.status === 'running' && now - Number(prog.updated_at ?? 0) < 30_000
+            const taskRunning = activeTask?.status === 'running' && now - Number(activeTask.updated_at ?? 0) < 30_000
+            if (syncRunning || taskRunning) {
+              const totalCount = await countPosts()
               setState((s) => ({ ...s, totalCount }))
               return
             }
+            invalidateStubCache()
+            const totalCount = await countPosts()
             setState((s) => ({ ...s, totalCount, version: s.version + 1 }))
             const [folders, tags, unfiledCount] = await Promise.all([listFolders(), listTags(), countUnfiled()])
             setState((s) => ({ ...s, folders, tags, unfiledCount, version: s.version + 1 }))

@@ -17,6 +17,7 @@ const ERROR_KEY: Record<BackupError, Key> = {
 const OMITTED_KEY: Record<SecretName, Key> = {
   strikeAiKey: 'full_backup_sec_strike',
   bookmarkLlmKey: 'full_backup_sec_llm',
+  cloudMirrorKey: 'full_backup_sec_cloud',
   session: 'full_backup_sec_session',
 }
 

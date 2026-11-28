@@ -1,0 +1,36 @@
+{
+  "name": "x-toolkit-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "X Toolkit Mobile Reader PWA + Cloudflare Workers & D1 Cloud Mirror",
+  "scripts": {
+    "dev:web": "vite",
+    "dev:worker": "wrangler dev",
+    "build:web": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply x-toolkit-mirror --local",
+    "db:migrate:remote": "wrangler d1 migrations apply x-toolkit-mirror --remote",
+    "deploy": "npm run build:web && wrangler deploy",
+    "seed": "node scripts/seed-from-backup.mjs"
+  },
+  "dependencies": {
+    "lucide-react": "^1.81.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.0.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "@types/react": "^18.3.31",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^6.1.2",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.3",
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5",
+    "wrangler": "^4.19.1"
+  }
+}

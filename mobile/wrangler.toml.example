@@ -1,0 +1,16 @@
+name = "x-toolkit-mobile"
+main = "worker/index.ts"
+compatibility_date = "2025-05-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist-web"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "x-toolkit-mirror"
+database_id = "<YOUR_D1_DATABASE_ID>"
+migrations_dir = "migrations"

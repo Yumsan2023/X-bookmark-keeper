@@ -243,6 +243,7 @@ export function fetchThreads(client: XClient, ids: string[]) {
   return runTask('threads', [...ids], async (id) => {
     const json = await client.getTweetDetail(id)
     await db.posts.update(id, { thread: parseThread(json, id), thread_fetched_at: Date.now() })
+    await recordDirtyPostIds([id])
   })
 }
 
@@ -605,7 +606,7 @@ function mergeMediaUnique(prev: Post['media'] | undefined, incoming: Post['media
 export async function repairSinglePost(
   client: XClient,
   id: string,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; skipBump?: boolean } = {},
 ): Promise<RepairSingleResult> {
   const existing = await db.posts.get(id)
   if (!existing) {
@@ -739,7 +740,7 @@ export async function repairSinglePost(
   await db.posts.update(id, patch)
   await recordDirtyPostIds([id])
   const updatedPost = await db.posts.get(id)
-  await bumpDbVersion()
+  if (!opts.skipBump) await bumpDbVersion()
 
   const newImgCount = (media.length ?? 0) + (quoted?.media?.length ?? 0)
   const charsAdded = Math.max(0, text.length - prevTextLen) + Math.max(0, (quoted?.article_text?.length ?? 0) - prevQuotedArtLen)
@@ -780,7 +781,7 @@ export function repairIncompletePosts(client: XClient, tweetIds: string[]) {
     'repair',
     unique,
     async (id) => {
-      await repairSinglePost(client, id)
+      await repairSinglePost(client, id, { skipBump: true })
     },
     {},
     {

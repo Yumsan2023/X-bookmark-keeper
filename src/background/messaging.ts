@@ -11,6 +11,12 @@ import { buildProfileJob, readForYouProfile, readForYouSettings, readLastForYouV
 import { listNotionDatabases, pushQuoteToNotion } from '@/export/notion'
 import { db } from '@/db/db'
 import { countPosts, recordDirtyPostIds } from '@/db/posts'
+import {
+  flushCloudMirrorQueue,
+  pushFullHotLibraryToCloud,
+  readCloudMirrorState,
+  testCloudMirrorConnection,
+} from '@/cloud/sync-queue'
 import { getAllQueryIds, getQueryId, refreshQueryIds } from './queryids'
 import { SyncEngine } from './sync-engine'
 import { TimelineSyncEngine } from './timeline-engine'
@@ -541,6 +547,25 @@ export async function handleMessage(msg: BgRequest): Promise<BgResponse> {
         if (!res?.ok) return { ok: false, error: res?.error ?? '应用失败' }
         return { ok: true, data: res }
       }
+      case 'cloud/status':
+        return { ok: true, data: await readCloudMirrorState() }
+      case 'cloud/test': {
+        const s = await getSettings()
+        const endpoint = (msg.endpoint ?? s.cloudMirror.endpoint ?? '').trim()
+        const syncApiKey = (msg.syncApiKey ?? s.cloudMirror.syncApiKey ?? '').trim()
+        return { ok: true, data: await testCloudMirrorConnection(endpoint, syncApiKey) }
+      }
+      case 'cloud/syncNow':
+        startKeepAlive()
+        try {
+          return { ok: true, data: await flushCloudMirrorQueue({ force: true }) }
+        } finally {
+          stopKeepAlive()
+        }
+      case 'cloud/fullSync':
+        startKeepAlive()
+        void pushFullHotLibraryToCloud().catch(() => {}).finally(stopKeepAlive)
+        return { ok: true }
     }
   } catch (e) {
     return { ok: false, error: (e as Error).message }

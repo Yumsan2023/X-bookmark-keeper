@@ -39,6 +39,13 @@ export function postToMarkdown(p: Post, opts: MarkdownOptions = {}): string {
   if (opts.frontmatter) parts.push(frontmatter(p))
   const date = new Date(p.created_at).toISOString().slice(0, 10)
   parts.push(`## ${p.name} (@${p.screen_name}) · ${date}`)
+  if (p.tldr?.summary?.trim()) {
+    const tldrLines = [`> **TL;DR**: ${p.tldr.summary.trim()}`]
+    for (const pt of p.tldr.points ?? []) {
+      if (pt.trim()) tldrLines.push(`> - ${pt.trim()}`)
+    }
+    parts.push(tldrLines.join('\n'))
+  }
   parts.push(p.text)
   if (opts.includeThread !== false && p.thread?.length) {
     parts.push(p.thread.map((t, i) => `**${i + 2}/${p.thread!.length + 1}** ${t.text}`).join('\n\n'))

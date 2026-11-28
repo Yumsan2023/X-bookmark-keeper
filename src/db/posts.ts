@@ -8,6 +8,7 @@ import {
   type AccountExportSelection,
 } from '@/backup/account-library'
 import { UNKNOWN_ACCOUNT, addAccount, decideDelete, normalizeHandle, postAccounts } from '@/shared/accounts'
+import { enqueueCloudDeletes, enqueueCloudUpserts } from '@/cloud/sync-queue'
 import { db } from './db'
 
 /** 为新同步的书签自动附加「长文章 / X文章 / 长Quote」形态标签，避免新入库内容漏进智能分类 */
@@ -94,6 +95,7 @@ export function mergePost(
     folder: nextFolder,
     tags: existing.tags,
     note: existing.note,
+    tldr: existing.tldr,
     thread: existing.thread,
     thread_fetched_at: existing.thread_fetched_at,
     saved_at: existing.saved_at,
@@ -144,7 +146,11 @@ export async function upsertParsed(
     } else added++
     merged.push(mergePost(ex, p, runId, opts))
   })
-  if (merged.length) await db.posts.bulkPut(merged)
+  if (merged.length) {
+    await db.posts.bulkPut(merged)
+    const mirrorIds = merged.filter((p) => postSource(p) === 'bookmark' && p.status !== 'unbookmarked').map((p) => p.tweet_id)
+    if (mirrorIds.length) await enqueueCloudUpserts(mirrorIds)
+  }
   return { added, updated, existingIds }
 }
 
@@ -190,7 +196,7 @@ export async function markUnbookmarkedNotSeen(
     const bookmarkActive = await db.posts.where('status').equals('active').filter(isBookmark).count()
     if (bookmarkActive > 20 && seenCount < bookmarkActive * 0.3) return -1
     const now = Date.now()
-    let n = 0
+    const unbookmarkedIds: string[] = []
     await db.posts
       .where('status')
       .equals('active')
@@ -198,15 +204,16 @@ export async function markUnbookmarkedNotSeen(
       .modify((p) => {
         p.status = 'unbookmarked'
         p.deleted_at = now
-        n++
+        unbookmarkedIds.push(p.tweet_id)
       })
-    return n
+    if (unbookmarkedIds.length) await enqueueCloudDeletes(unbookmarkedIds)
+    return unbookmarkedIds.length
   }
   const owns = (p: Post) => p.status === 'active' && isBookmark(p) && postAccounts(p).includes(owner)
   const ownedActive = await db.posts.where('accounts').equals(owner).filter(owns).count()
   if (ownedActive > 20 && seenCount < ownedActive * 0.3) return -1
   const now = Date.now()
-  let n = 0
+  const unbookmarkedIds: string[] = []
   await db.posts
     .where('accounts')
     .equals(owner)
@@ -217,10 +224,11 @@ export async function markUnbookmarkedNotSeen(
       if (!left.length) {
         p.status = 'unbookmarked'
         p.deleted_at = now
-        n++
+        unbookmarkedIds.push(p.tweet_id)
       }
     })
-  return n
+  if (unbookmarkedIds.length) await enqueueCloudDeletes(unbookmarkedIds)
+  return unbookmarkedIds.length
 }
 
 /** Drop one owning account after X accepted DeleteBookmark. */
@@ -228,9 +236,15 @@ export async function releaseBookmark(tweetId: string, account: string, removeLo
   const post = await db.posts.get(tweetId)
   if (!post) return 'missing'
   const decision = decideDelete(post, account, removeLocal)
-  if (decision.kind === 'remove') await db.posts.delete(tweetId)
-  else if (decision.kind === 'keep') await db.posts.update(tweetId, { accounts: decision.accounts })
-  else await db.posts.update(tweetId, { accounts: decision.accounts, status: 'unbookmarked', deleted_at: Date.now() })
+  if (decision.kind === 'remove') {
+    await db.posts.delete(tweetId)
+    await enqueueCloudDeletes([tweetId])
+  } else if (decision.kind === 'keep') {
+    await db.posts.update(tweetId, { accounts: decision.accounts })
+  } else {
+    await db.posts.update(tweetId, { accounts: decision.accounts, status: 'unbookmarked', deleted_at: Date.now() })
+    await enqueueCloudDeletes([tweetId])
+  }
   return decision.kind
 }
 
@@ -376,6 +390,7 @@ export async function recordDirtyPostIds(ids: string[]): Promise<void> {
   } catch {
     /* ignore */
   }
+  await enqueueCloudUpserts(ids)
 }
 
 export async function drainDirtyPostIds(): Promise<string[]> {
@@ -421,6 +436,7 @@ export async function applyTagsToPosts(assignments: Iterable<[string, string[]]>
       })
     }
   })
+  await enqueueCloudUpserts(rows.map(([id]) => id))
   return rows.length
 }
 
@@ -438,27 +454,29 @@ export async function removeTags(ids: string[], tags: string[]): Promise<void> {
 export async function renameTag(from: string, to: string): Promise<number> {
   const t = normalizeTag(to)
   if (!t) return 0
-  let n = 0
+  const changedIds: string[] = []
   await db.posts
     .where('tags')
     .equals(from)
     .modify((p) => {
       p.tags = [...new Set(p.tags.map((x) => (x === from ? t : x)))]
-      n++
+      changedIds.push(p.tweet_id)
     })
-  return n
+  if (changedIds.length) await enqueueCloudUpserts(changedIds)
+  return changedIds.length
 }
 
 export async function deleteTag(tag: string): Promise<number> {
-  let n = 0
+  const changedIds: string[] = []
   await db.posts
     .where('tags')
     .equals(tag)
     .modify((p) => {
       p.tags = p.tags.filter((x) => x !== tag)
-      n++
+      changedIds.push(p.tweet_id)
     })
-  return n
+  if (changedIds.length) await enqueueCloudUpserts(changedIds)
+  return changedIds.length
 }
 
 /** 用 multiEntry 索引取唯一 tag + where.count(), 避免 each 全表载入阻塞 UI */
@@ -510,21 +528,37 @@ export async function createLocalFolder(name: string): Promise<void> {
 export async function renameFolder(from: string, to: string): Promise<void> {
   const n = to.trim()
   if (!n || n === from) return
+  const changedIds: string[] = []
   await db.transaction('rw', db.posts, db.folders, async () => {
     const f = await db.folders.get(from)
     if (!f) return
     if (await db.folders.get(n)) throw new Error('folder exists')
     await db.folders.delete(from)
     await db.folders.put({ ...f, name: n })
-    await db.posts.where('folder').equals(from).modify({ folder: n })
+    await db.posts
+      .where('folder')
+      .equals(from)
+      .modify((p) => {
+        p.folder = n
+        changedIds.push(p.tweet_id)
+      })
   })
+  if (changedIds.length) await enqueueCloudUpserts(changedIds)
 }
 
 export async function deleteFolder(name: string): Promise<void> {
+  const changedIds: string[] = []
   await db.transaction('rw', db.posts, db.folders, async () => {
     await db.folders.delete(name)
-    await db.posts.where('folder').equals(name).modify({ folder: '' })
+    await db.posts
+      .where('folder')
+      .equals(name)
+      .modify((p) => {
+        p.folder = ''
+        changedIds.push(p.tweet_id)
+      })
   })
+  if (changedIds.length) await enqueueCloudUpserts(changedIds)
 }
 
 export async function moveToFolder(ids: string[], folder: string): Promise<void> {
@@ -541,11 +575,13 @@ async function createLocalFolderIfMissing(name: string) {
 
 export async function removeLocal(ids: string[]): Promise<void> {
   await db.posts.bulkDelete(ids)
+  await enqueueCloudDeletes(ids)
 }
 
 export async function markUnbookmarked(ids: string[]): Promise<void> {
   const now = Date.now()
   await db.posts.where('tweet_id').anyOf(ids).modify({ status: 'unbookmarked', deleted_at: now })
+  await enqueueCloudDeletes(ids)
 }
 
 export async function clearAll(): Promise<void> {

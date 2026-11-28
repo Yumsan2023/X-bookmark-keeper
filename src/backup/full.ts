@@ -35,7 +35,7 @@ const MAX_LEDGER = 20_000
 export const STRIKE_STATE_KEY = 'xsl'
 export const STRIKE_SECRET_KEY = 'xslSecret'
 
-export type SecretName = 'strikeAiKey' | 'bookmarkLlmKey' | 'session'
+export type SecretName = 'strikeAiKey' | 'bookmarkLlmKey' | 'cloudMirrorKey' | 'session'
 
 export interface StrikeSlice {
   schema: number
@@ -194,8 +194,10 @@ export function buildFullBackup(input: FullBackupInput): FullBackupFile {
 
   const settings = mergeSettings(input.storage.settings ?? undefined)
   const hadLlmKey = !!settings.llm.apiKey
+  const hadCloudKey = !!settings.cloudMirror.syncApiKey
   if (!includeSecrets) {
     settings.llm = { ...settings.llm, apiKey: '' }
+    settings.cloudMirror = { ...settings.cloudMirror, syncApiKey: '' }
     settings.notionToken = ''
   }
 
@@ -213,6 +215,7 @@ export function buildFullBackup(input: FullBackupInput): FullBackupFile {
   const omittedSecrets: SecretName[] = []
   if (!includeSecrets && hadStrikeKey) omittedSecrets.push('strikeAiKey')
   if (!includeSecrets && hadLlmKey) omittedSecrets.push('bookmarkLlmKey')
+  if (!includeSecrets && hadCloudKey) omittedSecrets.push('cloudMirrorKey')
   if (!includeSecrets && hadSession) omittedSecrets.push('session')
 
   return {
