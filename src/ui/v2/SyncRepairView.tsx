@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { RefreshCw, Zap, Wrench, CheckCircle2, AlertTriangle, ChevronDown, ChevronRight, Pause } from 'lucide-react'
 import { needsDirectArticleRepair, needsQuotedArticleRepair } from '@/api/parser'
 import { iteratePostsBatches } from '@/db/query'
@@ -37,10 +37,14 @@ export function SyncRepairView({
   const task = useTask()
   const [autoMap, setAutoMap] = useState<Record<string, number>>({})
   const [scanning, setScanning] = useState(false)
+  const [startingRepair, setStartingRepair] = useState(false)
+  const [repairError, setRepairError] = useState('')
   const [batchSize, setBatchSize] = useState(100)
   const [skipChecked, setSkipChecked] = useState(true)
+  const [continuous, setContinuous] = useState(true)
   const [candidates, setCandidates] = useState<RepairCandidates | null>(null)
   const [showLegacySync, setShowLegacySync] = useState(false)
+  const prevRepairRef = useRef<{ status?: string; batchIndex?: number; id?: string }>({})
 
   useEffect(() => {
     void chrome.storage.local.get(STORAGE_KEYS.autoSyncLast).then((r) => {
@@ -57,7 +61,7 @@ export function SyncRepairView({
     else onNotify(`启动失败：${r.error}`)
   }
 
-  const scanIncomplete = async () => {
+  const scanIncomplete = useCallback(async () => {
     setScanning(true)
     try {
       const directArticles: CandidateItem[] = []
@@ -98,13 +102,53 @@ export function SyncRepairView({
     } finally {
       setScanning(false)
     }
-  }
+  }, [skipChecked])
+
+  // 当补全任务结束（done/cancelled/error）或每批完成推进到下一批时，自动重扫刷新剩余残缺数量
+  useEffect(() => {
+    if (task?.kind !== 'repair') return
+    const prev = prevRepairRef.current
+    const finished = prev.status === 'running' && task.status !== 'running'
+    const batchAdvanced =
+      task.status === 'running' &&
+      prev.id === task.id &&
+      typeof task.batchIndex === 'number' &&
+      typeof prev.batchIndex === 'number' &&
+      task.batchIndex > prev.batchIndex
+    prevRepairRef.current = { status: task.status, batchIndex: task.batchIndex, id: task.id }
+    if ((finished || batchAdvanced) && candidates !== null && !scanning) {
+      void scanIncomplete()
+    }
+  }, [task?.id, task?.kind, task?.status, task?.batchIndex, candidates, scanning, scanIncomplete])
 
   const startRepair = async (items: CandidateItem[], label: string) => {
-    if (!items.length) return
-    const batch = items.slice(0, batchSize).map((p) => p.tweet_id)
-    const r = await bg({ type: 'repair/incomplete', tweetIds: batch })
-    onNotify(r.ok ? `已启动「${label}」全文与配图补全（本批 ${batch.length} 条，安全限速，遇 429 自动熔断）` : `启动失败：${r.error}`)
+    if (!items.length || startingRepair) return
+    setRepairError('')
+    setStartingRepair(true)
+    try {
+      const targetIds = [...new Set((continuous ? items : items.slice(0, batchSize)).map((p) => p.tweet_id))]
+      const r = await bg<{ queued?: number; batchSize?: number; batchCount?: number; continuous?: boolean }>({
+        type: 'repair/incomplete',
+        tweetIds: targetIds,
+        batchSize,
+        continuous,
+      })
+      if (r.ok) {
+        const queued = r.data?.queued ?? targetIds.length
+        const batchCount = r.data?.batchCount ?? (continuous ? Math.ceil(queued / batchSize) : 1)
+        const modeDesc =
+          continuous && batchCount > 1
+            ? `连续自动分 ${batchCount} 批（共 ${queued} 条，每批 ${batchSize} 条，批间冷却 8–15s，遇 429 自动熔断）`
+            : `本批 ${queued} 条，安全限速，遇 429 自动熔断`
+        onNotify(`已启动「${label}」全文与配图补全（${modeDesc}）`)
+      } else {
+        const errMsg = r.error || '未知错误'
+        setRepairError(errMsg)
+        onNotify(`启动失败：${errMsg}`)
+      }
+    } finally {
+      setStartingRepair(false)
+    }
   }
 
   const startCombinedArticles = async () => {
@@ -122,6 +166,21 @@ export function SyncRepairView({
   }
 
   const running = progress?.status === 'running' || progress?.status === 'waiting'
+  const repairRunning = task?.kind === 'repair' && task.status === 'running'
+  const anyTaskRunning = task?.status === 'running'
+  const combinedArticleCount = candidates
+    ? new Set([...candidates.directArticles.map((x) => x.tweet_id), ...candidates.quotedArticles.map((x) => x.tweet_id)]).size
+    : 0
+  const taskStatusText =
+    task?.status === 'running'
+      ? '正在限速抓取'
+      : task?.status === 'done'
+        ? '已完成'
+        : task?.status === 'cancelled'
+          ? '已暂停/停止'
+          : task?.status === 'error'
+            ? '已中止/熔断'
+            : task?.status ?? ''
 
   return (
     <div className="mx-auto max-w-4xl px-5 py-3.5">
@@ -288,28 +347,47 @@ export function SyncRepairView({
               />
               <span>续跑模式（自动跳过已体检过的条目）</span>
             </label>
+            <label className="inline-flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={continuous}
+                onChange={(e) => setContinuous(e.target.checked)}
+              />
+              <span>连续自动分批（批间冷却 8–15s，遇 429 自动熔断）</span>
+            </label>
           </div>
-          {task?.kind === 'repair' && task.status === 'running' && (
+          {repairRunning && (
             <button
               type="button"
               onClick={async () => {
                 const r = await bg({ type: 'sync/cancel' })
-                onNotify(r.ok ? '已停止补全任务' : `停止失败：${r.error || '未知错误'}`)
+                onNotify(r.ok ? '已暂停/停止补全任务（已处理的条目会自动跳过）' : `停止失败：${r.error || '未知错误'}`)
               }}
               className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] text-rose-400 hover:bg-rose-500/10"
               style={{ borderColor: 'var(--danger)' }}
             >
-              <Pause className="h-3 w-3" /> 停止补全 ({task.done}/{task.total})
+              <Pause className="h-3 w-3" /> 暂停/停止 ({task.done}/{task.total})
             </button>
           )}
         </div>
 
+        {repairError && (
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs text-rose-400" style={{ background: 'rgba(244,63,94,0.08)', borderColor: 'rgba(244,63,94,0.35)' }}>
+            <span>补全未能启动：{repairError}</span>
+            <button type="button" onClick={() => setRepairError('')} className="shrink-0 underline">
+              关闭
+            </button>
+          </div>
+        )}
+
         {/* Live repair task progress bar */}
-        {task?.kind === 'repair' && (task.status === 'running' || task.done > 0) && (
+        {task?.kind === 'repair' && (task.status === 'running' || task.status === 'error' || task.status === 'cancelled' || task.done > 0) && (
           <div className="mt-2.5 rounded-lg border px-3 py-2 text-xs" style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span>
-                补全任务：<strong>{task.status === 'running' ? '正在限速抓取' : task.status}</strong> · 已处理 {task.done} / {task.total}
+                补全任务：<strong>{taskStatusText}</strong>
+                {task.batchCount && task.batchCount > 1 ? ` · 第 ${task.batchIndex ?? 1} / ${task.batchCount} 批` : ''}
+                {` · 已处理 ${task.done} / ${task.total}`}
                 {task.failed ? ` · 失败 ${task.failed}` : ''}
               </span>
               <span className="tabular-nums" style={{ color: 'var(--muted)' }}>
@@ -318,28 +396,42 @@ export function SyncRepairView({
             </div>
             <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full" style={{ background: 'var(--surface-2)' }}>
               <div
-                className="h-full rounded-full bg-blue-500 transition-all"
+                className={`h-full rounded-full transition-all ${task.status === 'error' ? 'bg-rose-500' : task.status === 'cancelled' ? 'bg-amber-500' : 'bg-blue-500'}`}
                 style={{ width: `${task.total ? Math.min(100, (task.done / task.total) * 100) : 0}%` }}
               />
             </div>
+            {task.message && (
+              <div className="mt-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>
+                {task.message}
+              </div>
+            )}
+            {task.error && (
+              <div className="mt-1.5 text-[11px] text-rose-400">
+                {task.error}
+              </div>
+            )}
           </div>
         )}
 
         {candidates && (
           <>
-            {(candidates.directArticles.length > 0 || candidates.quotedArticles.length > 0) && (
+            {combinedArticleCount > 0 && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs" style={{ background: 'var(--accent-soft)', borderColor: 'var(--border)' }}>
                 <span>
-                  共检测到 <strong>{(candidates.directArticles.length + candidates.quotedArticles.length).toLocaleString()}</strong> 条残缺 X 文章（含直接收藏与被 quote 文章），按收藏热度优先补全全文与配图
+                  共检测到 <strong>{combinedArticleCount.toLocaleString()}</strong> 条残缺 X 文章（含直接收藏与被 quote 文章），按收藏热度优先补全全文与配图
                 </span>
                 <button
                   type="button"
-                  disabled={task?.status === 'running'}
+                  disabled={startingRepair || anyTaskRunning}
                   onClick={() => void startCombinedArticles()}
                   className="rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
                   style={{ background: 'var(--primary-btn-bg)', color: 'var(--primary-btn-fg)' }}
                 >
-                  一键合并补全本批（前 {Math.min(batchSize, candidates.directArticles.length + candidates.quotedArticles.length)} 条）
+                  {startingRepair
+                    ? '启动中...'
+                    : continuous && combinedArticleCount > batchSize
+                      ? `一键连续补全全部（共 ${combinedArticleCount} 条 · 每批 ${batchSize} 条）`
+                      : `一键合并补全本批（前 ${Math.min(batchSize, combinedArticleCount)} 条）`}
                 </button>
               </div>
             )}
@@ -357,12 +449,14 @@ export function SyncRepairView({
                     <span className="text-xl font-semibold tabular-nums">{item.list.length.toLocaleString()}</span>
                     <button
                       type="button"
-                      disabled={!item.list.length || task?.status === 'running'}
+                      disabled={!item.list.length || startingRepair || anyTaskRunning}
                       onClick={() => void startRepair(item.list, item.label)}
                       className="rounded-lg border px-2.5 py-1 text-xs hover:border-[var(--accent)] disabled:opacity-40"
                       style={{ borderColor: 'var(--border)' }}
                     >
-                      补前 {Math.min(batchSize, item.list.length)} 条
+                      {continuous && item.list.length > batchSize
+                        ? `连续补 ${item.list.length} 条`
+                        : `补前 ${Math.min(batchSize, item.list.length)} 条`}
                     </button>
                   </div>
                 </div>

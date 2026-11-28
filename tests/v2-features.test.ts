@@ -8,7 +8,8 @@ import {
   tweetToPost,
 } from '@/api/parser'
 import { decideAutoSync } from '@/background/auto-sync'
-import { cancelTask, recoverInterruptedTask } from '@/background/actions'
+import { cancelTask, isTaskRunning, recoverInterruptedTask, repairIncompletePosts } from '@/background/actions'
+import { handleMessage } from '@/background/messaging'
 import { SyncEngine } from '@/background/sync-engine'
 import { XClient } from '@/api/client'
 import { XApiError } from '@/api/errors'
@@ -565,5 +566,119 @@ describe('v2 X Article full-body parsing, quoted article repair detection & clea
       fetchImpl: (async () => new Response(JSON.stringify({ data: {} }), { status: 200 })) as unknown as typeof fetch,
     })
     await expect(client.deleteBookmark('7001')).rejects.toThrow(/Done/)
+  })
+
+  it('supports continuous auto-batched repair with cooldown, cancellation, 429 circuit breaker, and preflight guards', async () => {
+    const store: Record<string, unknown> = {}
+    const snapshots: Array<{ status: string; done: number; batchIndex?: number; batchCount?: number; message?: string; error?: string }> = []
+    ;(globalThis as any).chrome = {
+      storage: {
+        local: {
+          get: async (k: string | string[]) => {
+            if (Array.isArray(k)) return Object.fromEntries(k.map((key) => [key, store[key]]))
+            return { [k]: store[k] }
+          },
+          set: async (obj: Record<string, unknown>) => {
+            Object.assign(store, obj)
+            if (obj[STORAGE_KEYS.task]) {
+              const t = obj[STORAGE_KEYS.task] as any
+              snapshots.push({
+                status: t.status,
+                done: t.done,
+                batchIndex: t.batchIndex,
+                batchCount: t.batchCount,
+                message: t.message,
+                error: t.error,
+              })
+            }
+          },
+        },
+      },
+    }
+    const dummyClient = {} as XClient
+
+    // 1. Continuous auto-batching: 5 items with batchSize=2 -> 3 batches with 2 cooldown sleeps
+    const processed: string[] = []
+    const sleeps: number[] = []
+    const res1 = await repairIncompletePosts(dummyClient, ['a1', 'a2', 'a3', 'a4', 'a5', 'a2'], {
+      batchSize: 2,
+      continuous: true,
+      gapMs: () => 10,
+      batchCooldownMs: () => 5000,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms)
+      },
+      repairOne: async (id) => {
+        processed.push(id)
+      },
+    })
+    expect(res1.status).toBe('done')
+    expect(res1.done).toBe(5)
+    expect(res1.batchCount).toBe(3)
+    expect(res1.batchIndex).toBe(3)
+    expect(processed).toEqual(['a1', 'a2', 'a3', 'a4', 'a5'])
+    // 2 cooldowns (after batch 1 & batch 2) + 3 intra-batch item gaps (after a1, a3, and final a5)
+    expect(sleeps.filter((ms) => ms === 5000)).toHaveLength(2)
+    expect(sleeps.filter((ms) => ms === 10)).toHaveLength(3)
+    expect(snapshots.some((s) => s.message?.includes('防风控冷却'))).toBe(true)
+    expect(isTaskRunning()).toBe(false)
+
+    // 2. Single-batch mode: continuous=false only processes first batchSize items
+    const singleProcessed: string[] = []
+    const resSingle = await repairIncompletePosts(dummyClient, ['b1', 'b2', 'b3', 'b4'], {
+      batchSize: 2,
+      continuous: false,
+      gapMs: () => 5,
+      sleepImpl: async () => {},
+      repairOne: async (id) => {
+        singleProcessed.push(id)
+      },
+    })
+    expect(resSingle.status).toBe('done')
+    expect(singleProcessed).toEqual(['b1', 'b2'])
+
+    // 3. Cancellation stops subsequent batches immediately
+    const cancelProcessed: string[] = []
+    const resCancel = await repairIncompletePosts(dummyClient, ['c1', 'c2', 'c3', 'c4'], {
+      batchSize: 2,
+      continuous: true,
+      gapMs: () => 5,
+      batchCooldownMs: () => 5000,
+      sleepImpl: async () => {
+        if (cancelProcessed.length === 2) await cancelTask()
+      },
+      repairOne: async (id) => {
+        cancelProcessed.push(id)
+      },
+    })
+    expect(resCancel.status).toBe('cancelled')
+    expect(cancelProcessed).toEqual(['c1', 'c2'])
+
+    // 4. 429 circuit breaker stops entire continuous run after 2 strikes with repair-specific error
+    let attempts = 0
+    const res429 = await repairIncompletePosts(dummyClient, ['r1', 'r2', 'r3', 'r4'], {
+      batchSize: 2,
+      continuous: true,
+      gapMs: () => 5,
+      batchCooldownMs: () => 5000,
+      sleepImpl: async () => {},
+      repairOne: async () => {
+        attempts++
+        throw new XApiError('rate_limit', 'HTTP 429', { resetAt: Date.now() + 60_000, status: 429 })
+      },
+    })
+    expect(res429.status).toBe('error')
+    expect(res429.error).toContain('429')
+    expect(res429.error).toContain('补全任务')
+    expect(attempts).toBe(2)
+
+    // 5. handleMessage preflight guards return explicit errors instead of silent ok: true
+    const emptyRes = await handleMessage({ type: 'repair/incomplete', tweetIds: [] })
+    expect(emptyRes.ok).toBe(false)
+    expect(emptyRes.error).toContain('没有可补全')
+
+    const noAuthRes = await handleMessage({ type: 'repair/incomplete', tweetIds: ['x1', 'x2'] })
+    expect(noAuthRes.ok).toBe(false)
+    expect(noAuthRes.error).toContain('会话凭证')
   })
 })

@@ -3,7 +3,7 @@ import { OPERATIONS } from '@/api/endpoints'
 import { canonicalScreenName, screenNameFromAccountLabel, screenNameFromProfileHref } from '@/shared/accounts'
 import { getAuth, getProgress, getSettings, getTimelineProgress, saveProgress, saveTimelineProgress, bumpDbVersion, saveLastFullSync } from '@/shared/storage'
 import { STORAGE_KEYS, type BgRequest, type BgResponse } from '@/shared/types'
-import { autoRepairNewArticles, bookmarkTweets, cancelTask, deleteBookmarks, fetchThreads, pushBookmarksToNotion, pushFolder, recoverInterruptedTask, repairIncompletePosts, repairSinglePost, runCleanupQueue } from './actions'
+import { autoRepairNewArticles, bookmarkTweets, cancelTask, deleteBookmarks, fetchThreads, isTaskRunning, pushBookmarksToNotion, pushFolder, recoverInterruptedTask, repairIncompletePosts, repairSinglePost, runCleanupQueue } from './actions'
 import { decideAutoSync, markAutoSyncRan, readAutoSyncLastMap } from './auto-sync'
 import { canForYouBookmarkMoreToday, dispatch as dispatchStrike, getForYouRunBatch, noteForYouBookmarkResult, noteForYouRateLimited } from '@/strike/lib/store.js'
 import type { ForYouBookmarkItem, ForYouDestination, ForYouValidationRow } from '@/foryou/types'
@@ -469,10 +469,24 @@ export async function handleMessage(msg: BgRequest): Promise<BgResponse> {
         return { ok: true, data: await deleteBookmarks(client, msg.tweetIds, msg.removeLocal) }
       case 'cleanup/run':
         return { ok: true, data: await runCleanupQueue(client, { limit: msg.limit, removeLocal: msg.removeLocal }) }
-      case 'repair/incomplete':
+      case 'repair/incomplete': {
+        const uniqueIds = [...new Set((msg.tweetIds ?? []).map((id) => String(id || '').trim()).filter(Boolean))]
+        if (!uniqueIds.length) return { ok: false, error: '当前没有可补全的条目' }
+        if (isTaskRunning()) return { ok: false, error: '已有后台任务正在运行，请先等待完成或点击「停止」' }
+        const auth = await getAuth()
+        if (!auth?.token || !auth.csrf) {
+          return { ok: false, error: '未捕获 X 会话凭证，请先打开并刷新一次 x.com/i/bookmarks' }
+        }
+        const batchSize = Math.max(1, Math.min(500, Math.floor(Number(msg.batchSize) || 100)))
+        const continuous = msg.continuous !== false
+        const queued = continuous ? uniqueIds.length : Math.min(batchSize, uniqueIds.length)
+        const batchCount = continuous ? Math.ceil(queued / batchSize) : 1
         startKeepAlive()
-        void repairIncompletePosts(client, msg.tweetIds).catch(() => {}).finally(stopKeepAlive)
-        return { ok: true }
+        void repairIncompletePosts(client, uniqueIds, { batchSize, continuous })
+          .catch(() => {})
+          .finally(stopKeepAlive)
+        return { ok: true, data: { queued, batchSize, batchCount, continuous } }
+      }
       case 'repair/single':
         return { ok: true, data: await repairSinglePost(client, msg.tweetId, { force: true }) }
       case 'notion/push':

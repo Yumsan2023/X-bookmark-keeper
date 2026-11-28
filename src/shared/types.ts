@@ -318,7 +318,7 @@ export type BgRequest =
   | { type: 'timeline/status' }
   | { type: 'bookmarks/delete'; tweetIds: string[]; removeLocal: boolean }
   | { type: 'cleanup/run'; limit?: number; removeLocal?: boolean }
-  | { type: 'repair/incomplete'; tweetIds: string[] }
+  | { type: 'repair/incomplete'; tweetIds: string[]; batchSize?: number; continuous?: boolean }
   | { type: 'repair/single'; tweetId: string }
   | { type: 'notion/push'; tweetIds: string[] }
   | { type: 'notion/listDatabases'; token?: string }
@@ -435,6 +435,12 @@ export interface TaskProgress {
   /** Bookmark deletes skipped because another account owns them */
   skipped?: number
   account?: string
+  /** Batch metadata for continuous auto-batched tasks (e.g. repair) */
+  batchIndex?: number
+  batchCount?: number
+  batchSize?: number
+  /** Optional human-readable live note (e.g. batch cooldown or 429 backoff) */
+  message?: string
 }
 
 /** Persisted after a successful full bookmark sync (for the sync report UI) */

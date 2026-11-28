@@ -9,9 +9,13 @@ import { DEFAULT_SETTINGS, STORAGE_KEYS, type BgRequest, type BgResponse, type F
 
 export async function bg<T = unknown>(msg: BgRequest): Promise<BgResponse<T>> {
   try {
-    return (await chrome.runtime.sendMessage(msg)) as BgResponse<T>
+    const res = (await chrome.runtime.sendMessage(msg)) as BgResponse<T> | undefined
+    if (!res || typeof res !== 'object') {
+      return { ok: false, error: '后台服务未响应（扩展可能刚重载），请刷新页面后重试' }
+    }
+    return res
   } catch (e) {
-    return { ok: false, error: (e as Error).message }
+    return { ok: false, error: (e as Error).message || '后台通信失败，请刷新页面后重试' }
   }
 }
 

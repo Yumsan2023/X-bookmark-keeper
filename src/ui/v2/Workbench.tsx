@@ -117,6 +117,14 @@ function triggerDownload(filename: string, content: string | Uint8Array, mime: s
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+function formatTablePreviewText(raw: string): string {
+  return raw
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/(^|\n)\s*#{1,6}\s+/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function Workbench({ mode }: { mode: 'full' | 'side' }) {
   const [settings, save] = useSettings()
   const lib = useLibrary()
@@ -145,6 +153,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
     const saved = Number(localStorage.getItem('xt_v2_reader_w'))
     return Number.isFinite(saved) && saved >= 320 && saved <= 1100 ? saved : 500
   })
+  const [readerExpanded, setReaderExpanded] = useState<boolean>(() => localStorage.getItem('xt_v2_reader_expanded') === '1')
   const [draggingPane, setDraggingPane] = useState<'sidebar' | 'reader' | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [reportOpen, setReportOpen] = useState(false)
@@ -1393,21 +1402,22 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                 </div>
               ) : displayMode === 'table' ? (
                 /* COMPACT TABLE MODE */
-                <div className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border)', background: 'var(--card)' }}>
-                  <table className="w-full border-collapse text-left text-xs">
+                <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--border)', background: 'var(--card)' }}>
+                  <table className="w-full min-w-[640px] table-fixed border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
-                        <th className="w-8 p-2.5"></th>
-                        <th className="w-36 p-2.5 font-medium">作者</th>
-                        <th className="p-2.5 font-medium">内容</th>
-                        <th className="w-32 p-2.5 font-medium">领域</th>
-                        <th className="w-20 p-2.5 text-right font-medium">收藏</th>
-                        <th className="w-24 p-2.5 text-right font-medium">时间</th>
+                        <th className="w-9 px-2.5 py-2"></th>
+                        <th className="w-32 px-2.5 py-2 font-medium whitespace-nowrap">作者</th>
+                        <th className="px-2.5 py-2 font-medium whitespace-nowrap">内容</th>
+                        <th className="w-28 px-2.5 py-2 font-medium whitespace-nowrap">领域</th>
+                        <th className="w-16 px-2.5 py-2 text-right font-medium whitespace-nowrap">收藏</th>
+                        <th className="w-24 px-2.5 py-2 text-right font-medium whitespace-nowrap">时间</th>
                       </tr>
                     </thead>
                     <tbody>
                       {posts.map((post, idx) => {
                         const isSel = selectedPost?.tweet_id === post.tweet_id
+                        const previewText = post.text ? formatTablePreviewText(post.text) : ''
                         return (
                           <tr
                             key={post.tweet_id}
@@ -1420,10 +1430,10 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                               background: isSel ? 'var(--row-sel)' : undefined,
                             }}
                           >
-                            <td className="p-2.5" onClick={(e) => { e.stopPropagation(); toggleCheck(post.tweet_id) }}>
+                            <td className="px-2.5 py-2 align-middle" onClick={(e) => { e.stopPropagation(); toggleCheck(post.tweet_id) }}>
                               <input type="checkbox" checked={checkedIds.has(post.tweet_id)} readOnly />
                             </td>
-                            <td className="truncate p-2.5 font-medium">
+                            <td className="overflow-hidden px-2.5 py-2 align-middle font-medium" title={`@${post.screen_name}`}>
                               <span className="inline-flex max-w-full items-center gap-1.5">
                                 <span className="truncate">@<HighlightText text={post.screen_name} terms={highlightTerms} /></span>
                                 {(() => {
@@ -1441,9 +1451,9 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                                 })()}
                               </span>
                             </td>
-                            <td className="max-w-md p-2.5">
+                            <td className="min-w-0 overflow-hidden px-2.5 py-2 align-middle">
                               <div className="truncate">
-                                {post.text ? <HighlightText text={post.text} terms={highlightTerms} /> : '(无文本)'}
+                                {previewText ? <HighlightText text={previewText} terms={highlightTerms} /> : '(无文本)'}
                               </div>
                               {showTldrInList && post.tldr?.summary && (
                                 <div className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--accent)' }}>
@@ -1451,17 +1461,21 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                                 </div>
                               )}
                             </td>
-                            <td className="p-2.5">
+                            <td className="overflow-hidden px-2.5 py-2 align-middle">
                               {post.folder && (
-                                <span className="rounded-full px-2 py-0.5 text-[10px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                                <span
+                                  className="inline-block max-w-full truncate whitespace-nowrap rounded-full px-2 py-0.5 align-middle text-[10px]"
+                                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                  title={post.folder}
+                                >
                                   {post.folder}
                                 </span>
                               )}
                             </td>
-                            <td className="p-2.5 text-right tabular-nums" style={{ color: 'var(--muted)' }}>
+                            <td className="px-2.5 py-2 align-middle text-right whitespace-nowrap tabular-nums" style={{ color: 'var(--muted)' }}>
                               {post.metrics.bookmarks.toLocaleString()}
                             </td>
-                            <td className="p-2.5 text-right tabular-nums" style={{ color: 'var(--muted)' }}>
+                            <td className="px-2.5 py-2 align-middle text-right whitespace-nowrap tabular-nums" style={{ color: 'var(--muted)' }}>
                               {post.created_at ? new Date(post.created_at).toISOString().slice(0, 10) : ''}
                             </td>
                           </tr>
@@ -1504,7 +1518,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                 </div>
               ) : (
                 /* DEFAULT: READWISE / LINEAR POLISHED CARDS */
-                <div className={`grid gap-2.5 ${selectedPost ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'}`}>
+                <div className={`grid gap-2.5 ${selectedPost && !readerExpanded ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'}`}>
                   {posts.map((post, idx) => {
                     const isSel = selectedPost?.tweet_id === post.tweet_id
                     const isChecked = checkedIds.has(post.tweet_id)
@@ -1857,31 +1871,33 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
       {/* RIGHT SLIDE-OVER READER DRAWER (RESIZABLE) */}
       {selectedPost && (
         <>
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            title="左右拖动调整列表与阅读栏宽度（双击重置）"
-            onMouseDown={(e) => {
-              e.preventDefault()
-              startResize('reader', e.clientX)
-            }}
-            onDoubleClick={() => {
-              setReaderWidth(500)
-              localStorage.setItem('xt_v2_reader_w', '500')
-            }}
-            className="group relative -mx-[3px] z-20 w-[6px] shrink-0 cursor-col-resize select-none"
-          >
+          {!readerExpanded && (
             <div
-              className="mx-auto h-full w-[2px] transition-colors"
-              style={{
-                background: draggingPane === 'reader' ? 'var(--accent)' : 'transparent',
+              role="separator"
+              aria-orientation="vertical"
+              title="左右拖动调整列表与阅读栏宽度（双击重置）"
+              onMouseDown={(e) => {
+                e.preventDefault()
+                startResize('reader', e.clientX)
               }}
-            />
-            <div
-              className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 opacity-0 transition-opacity group-hover:opacity-100"
-              style={{ background: 'var(--accent)' }}
-            />
-          </div>
+              onDoubleClick={() => {
+                setReaderWidth(500)
+                localStorage.setItem('xt_v2_reader_w', '500')
+              }}
+              className="group relative -mx-[3px] z-20 w-[6px] shrink-0 cursor-col-resize select-none"
+            >
+              <div
+                className="mx-auto h-full w-[2px] transition-colors"
+                style={{
+                  background: draggingPane === 'reader' ? 'var(--accent)' : 'transparent',
+                }}
+              />
+              <div
+                className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 opacity-0 transition-opacity group-hover:opacity-100"
+                style={{ background: 'var(--accent)' }}
+              />
+            </div>
+          )}
           <ReaderDrawer
             post={selectedPost}
             folders={lib.folders}
@@ -1891,6 +1907,14 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
             highlightTerms={highlightTerms}
             junkAuthor={junkAuthors.get(selectedPost.screen_name.toLowerCase())}
             width={readerWidth}
+            expanded={readerExpanded}
+            onToggleExpand={() => {
+              setReaderExpanded((v) => {
+                const next = !v
+                localStorage.setItem('xt_v2_reader_expanded', next ? '1' : '0')
+                return next
+              })
+            }}
             onClose={() => setSelectedPost(null)}
             onPostUpdated={(updated) => setSelectedPost(updated)}
             onChanged={() => {

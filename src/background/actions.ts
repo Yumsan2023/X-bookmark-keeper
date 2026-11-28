@@ -23,6 +23,10 @@ import type { XClient } from '@/api/client'
 
 let current: { id: string; cancel: boolean; abort: AbortController; task: TaskProgress } | null = null
 
+export function isTaskRunning(): boolean {
+  return current !== null
+}
+
 async function publish(t: TaskProgress) {
   await chrome.storage.local.set({ [STORAGE_KEYS.task]: t })
 }
@@ -104,6 +108,12 @@ export interface RunTaskOptions {
    * M2 传 true：单条 queryId 失效只记 failed，不拖垮整批（仅折叠降级）。
    */
   continueOnAuthError?: boolean
+  /** 连续自动分批：每批条数（不传或 >= ids.length 时为单批） */
+  batchSize?: number
+  /** 连续自动分批：批间冷却毫秒数 */
+  batchCooldownMs?: () => number
+  /** 每批完成后的回调（例如即时 bumpDbVersion） */
+  onBatchDone?: (batchIndex: number, batchCount: number) => Promise<void>
 }
 
 async function runTask(
@@ -114,11 +124,22 @@ async function runTask(
   opts: RunTaskOptions = {},
 ): Promise<TaskProgress> {
   if (current) throw new Error('已有任务在运行')
-  const settings = await getSettings()
   const abort = new AbortController()
   const doSleep = opts.sleepImpl ?? ((ms: number) => cancellableSleep(ms, abort.signal))
   const idStr = `${Date.now()}`
-  const t: TaskProgress = { id: idStr, kind, status: 'running', total: ids.length, done: 0, failed: 0, updated_at: Date.now(), ...extra }
+  const batchSize = opts.batchSize && opts.batchSize > 0 ? Math.floor(opts.batchSize) : undefined
+  const batchCount = batchSize && ids.length > 0 ? Math.ceil(ids.length / batchSize) : undefined
+  const t: TaskProgress = {
+    id: idStr,
+    kind,
+    status: 'running',
+    total: ids.length,
+    done: 0,
+    failed: 0,
+    updated_at: Date.now(),
+    ...(batchSize && batchCount ? { batchSize, batchCount, batchIndex: 1 } : {}),
+    ...extra,
+  }
   const ctl = { id: idStr, cancel: false, abort, task: t }
   current = ctl
   // 所有后台长任务统一加 MV3 Service Worker 心跳保活，防止睡眠导致僵尸任务
@@ -126,14 +147,20 @@ async function runTask(
     typeof chrome !== 'undefined' && chrome.runtime?.getPlatformInfo
       ? setInterval(() => void chrome.runtime.getPlatformInfo(), 20_000)
       : undefined
-  await publish(t)
+  const taskLabel =
+    kind === 'repair' ? '补全任务' : kind === 'cleanup' ? '清理任务' : kind === 'foryou-bookmark' ? '自动收藏' : '后台任务'
   let rateLimitStrikes = 0
+  let processedInBatch = 0
   try {
-    for (const id of ids) {
+    const settings = await getSettings()
+    await publish(t)
+    for (let idx = 0; idx < ids.length; idx++) {
+      const id = ids[idx]
       if (ctl.cancel) {
         t.status = 'cancelled'
         break
       }
+      let requeued = false
       try {
         await step(id)
       } catch (e) {
@@ -148,16 +175,21 @@ async function runTask(
           rateLimitStrikes++
           opts.onRateLimit?.(rateLimitStrikes, e.resetAt)
           if (opts.maxRateLimitStrikes && rateLimitStrikes >= opts.maxRateLimitStrikes) {
-            throw new Error(`触发限流 (429) 已达 ${rateLimitStrikes} 次，已暂停本次自动收藏`)
+            throw new Error(`触发限流 (429) 已达 ${rateLimitStrikes} 次，已自动熔断并停止本次${taskLabel}`)
           }
-          const wait = Math.max(5000, (e.resetAt ?? Date.now() + 60_000) - Date.now())
-          await doSleep(Math.min(wait, 15 * 60_000))
+          const wait = Math.min(Math.max(5000, (e.resetAt ?? Date.now() + 60_000) - Date.now()), 15 * 60_000)
+          t.message = `触发 X 限流 (429)，安全退避 ${Math.max(1, Math.ceil(wait / 1000))} 秒后重试（再遇将自动熔断）…`
+          t.updated_at = Date.now()
+          await publish(t)
+          await doSleep(wait)
+          t.message = undefined
           if (ctl.cancel) {
             t.status = 'cancelled'
             break
           }
           ids.push(id) // 重试一次: 追加到队尾
           t.total++
+          requeued = true
         } else t.failed++
       }
       if (ctl.cancel) {
@@ -165,8 +197,38 @@ async function runTask(
         break
       }
       t.done++
+      if (!requeued) processedInBatch++
       t.updated_at = Date.now()
       await publish(t)
+
+      const hasMore = idx < ids.length - 1
+      if (hasMore && batchSize && batchCount && processedInBatch >= batchSize) {
+        const finishedBatch = t.batchIndex ?? 1
+        processedInBatch = 0
+        await opts.onBatchDone?.(finishedBatch, batchCount)
+        if (ctl.cancel) {
+          t.status = 'cancelled'
+          break
+        }
+        const nextBatch = Math.min(finishedBatch + 1, batchCount)
+        const cooldown = opts.batchCooldownMs ? opts.batchCooldownMs() : rand(8000, 15000)
+        if (cooldown > 0) {
+          t.message = `第 ${finishedBatch} / ${batchCount} 批完成，防风控冷却 ${Math.max(1, Math.round(cooldown / 1000))} 秒后自动开始第 ${nextBatch} 批…`
+          t.updated_at = Date.now()
+          await publish(t)
+          await doSleep(cooldown)
+        }
+        t.message = undefined
+        t.batchIndex = nextBatch
+        t.updated_at = Date.now()
+        await publish(t)
+        if (ctl.cancel) {
+          t.status = 'cancelled'
+          break
+        }
+        continue
+      }
+
       await doSleep(opts.gapMs ? opts.gapMs() : rand(settings.delayMinSec, settings.delayMaxSec) * 1000 * 0.5)
       if (ctl.cancel) {
         t.status = 'cancelled'
@@ -184,6 +246,7 @@ async function runTask(
   } finally {
     if (taskKeepAlive) clearInterval(taskKeepAlive)
     if (ctl.cancel && t.status === 'running') t.status = 'cancelled'
+    t.message = undefined
     current = null
     t.updated_at = Date.now()
     await publish(t)
@@ -774,19 +837,49 @@ export async function repairSinglePost(
   }
 }
 
-/** 批量残缺内容与 X 文章全文补全任务 */
-export function repairIncompletePosts(client: XClient, tweetIds: string[]) {
-  const unique = [...new Set(tweetIds)]
+export interface RepairIncompleteOptions {
+  /** 每批条数（默认 100） */
+  batchSize?: number
+  /** 是否连续自动分批执行（默认 true；false 时只执行前 batchSize 条） */
+  continuous?: boolean
+  /** 单测可覆盖：每条间隔 ms */
+  gapMs?: () => number
+  /** 单测可覆盖：批间防风控冷却 ms（默认 8–15 秒） */
+  batchCooldownMs?: () => number
+  /** 单测可覆盖：sleep 实现 */
+  sleepImpl?: (ms: number) => Promise<void>
+  /** 单测可覆盖：单条补全逻辑 */
+  repairOne?: (id: string) => Promise<void>
+}
+
+/** 批量残缺内容与 X 文章全文补全任务（支持连续自动分批、批间防风控冷却、随时暂停与 429 自动熔断） */
+export function repairIncompletePosts(client: XClient, tweetIds: string[], opts: RepairIncompleteOptions = {}) {
+  const unique = [...new Set(tweetIds.map((id) => String(id || '').trim()).filter(Boolean))]
+  if (!unique.length) return Promise.reject(new Error('待补全列表为空'))
+  const batchSize = Math.max(1, Math.min(500, Math.floor(Number(opts.batchSize) || 100)))
+  const continuous = opts.continuous !== false
+  const queue = continuous ? unique : unique.slice(0, batchSize)
+  const repairOne = opts.repairOne ?? (async (id: string) => {
+    await repairSinglePost(client, id, { skipBump: true })
+  })
   return runTask(
     'repair',
-    unique,
-    async (id) => {
-      await repairSinglePost(client, id, { skipBump: true })
-    },
+    queue,
+    repairOne,
     {},
     {
-      gapMs: () => rand(1600, 3200),
+      gapMs: opts.gapMs ?? (() => rand(1600, 3200)),
       maxRateLimitStrikes: 2,
+      sleepImpl: opts.sleepImpl,
+      ...(continuous && queue.length > batchSize
+        ? {
+            batchSize,
+            batchCooldownMs: opts.batchCooldownMs ?? (() => rand(8000, 15000)),
+            onBatchDone: async () => {
+              await bumpDbVersion()
+            },
+          }
+        : {}),
     },
   )
 }
