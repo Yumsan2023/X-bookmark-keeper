@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="8%" y1="6%" x2="92%" y2="94%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="48%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#7C3AED" />
+    </linearGradient>
+    <radialGradient id="gl" cx="28%" cy="18%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <filter id="sh" x="-15%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#1E1B4B" flood-opacity="0.22" />
+    </filter>
+  </defs>
+  <rect x="20" y="20" width="472" height="472" rx="118" fill="url(#bg)" />
+  <rect x="20" y="20" width="472" height="472" rx="118" fill="url(#gl)" />
+  <g filter="url(#sh)">
+    <path d="M192 108 H320 C354 108 376 130 376 164 V372 C376 396 349 409 330 395 L270 351 C261 344 251 344 242 351 L182 395 C163 409 136 396 136 372 V164 C136 130 158 108 192 108 Z" fill="#FFFFFF" />
+  </g>
+  <path d="M256 154 C261 200 278 217 324 222 C278 227 261 244 256 290 C251 244 234 227 188 222 C234 217 251 200 256 154 Z" fill="url(#bg)" />
+</svg>
