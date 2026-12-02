@@ -160,13 +160,15 @@ describe('Layered Full-Library Cloud Mirror DB contracts (ADR-0004)', () => {
     const mockDb = {
       prepare(sql: string) {
         return {
+          sql,
+          args: [] as unknown[],
           bind(...args: unknown[]) {
             return {
               sql,
               args,
               async all() {
-                if (sql.includes("WHERE library_layer = 'hot' AND tweet_id IN")) {
-                  return { results: [{ tweet_id: 'hot-1' }] }
+                if (sql.includes('SELECT tweet_id, library_layer FROM bookmarks WHERE tweet_id IN')) {
+                  return { results: [{ tweet_id: 'hot-1', library_layer: 'hot' }] }
                 }
                 return { results: [] }
               },
@@ -193,6 +195,9 @@ describe('Layered Full-Library Cloud Mirror DB contracts (ADR-0004)', () => {
     expect(insertStmts).toHaveLength(1)
     expect(insertStmts[0].args[0]).toBe('cold-2')
     expect(insertStmts[0].args[2]).toBe('cold')
+    // New inserts skip DELETE FROM bookmarks_fts to avoid FTS5 full-table scans
+    expect(executedSql.some((s) => s.sql.includes('DELETE FROM bookmarks_fts'))).toBe(false)
+    expect(executedSql.some((s) => s.sql.includes("DELETE FROM sync_meta WHERE key = 'facets_cache'"))).toBe(true)
   })
 
   it('builds SQL with bookmarks_count DESC sort, layer filter, and created_at time window', async () => {

@@ -97,27 +97,26 @@ export async function upsertMirrorBatch(
   let skipped = Math.min(rawPosts.length, MAX_UPSERT_BATCH) - normalized.length
   if (!normalized.length) return { upserted: 0, skipped }
 
-  // Dual-source protection (ADR-0004): incoming 'cold' records must NEVER downgrade
-  // or overwrite existing 'hot' records (preserving desktop Notes, Locked TLDRs, tags & FTS).
-  const coldIds = normalized.filter((p) => p.library_layer === 'cold').map((p) => p.tweet_id)
-  const existingHotIds = new Set<string>()
-  if (coldIds.length > 0) {
-    const ID_CHUNK = 90
-    for (let i = 0; i < coldIds.length; i += ID_CHUNK) {
-      const chunk = coldIds.slice(i, i + ID_CHUNK)
-      const placeholders = chunk.map(() => '?').join(', ')
-      const res = await db
-        .prepare(`SELECT tweet_id FROM bookmarks WHERE library_layer = 'hot' AND tweet_id IN (${placeholders})`)
-        .bind(...chunk)
-        .all<{ tweet_id: string }>()
-      for (const row of res.results ?? []) {
-        if (row.tweet_id) existingHotIds.add(row.tweet_id)
-      }
+  // Dual-source protection (ADR-0004) + new-row detection:
+  // 1. Incoming 'cold' records must NEVER downgrade/overwrite existing 'hot' records.
+  // 2. Brand-new inserts skip DELETE FROM bookmarks_fts / bookmark_tags, avoiding FTS5 full-table scans.
+  const allIds = normalized.map((p) => p.tweet_id)
+  const existingLayerById = new Map<string, string>()
+  const ID_CHUNK = 90
+  for (let i = 0; i < allIds.length; i += ID_CHUNK) {
+    const chunk = allIds.slice(i, i + ID_CHUNK)
+    const placeholders = chunk.map(() => '?').join(', ')
+    const res = await db
+      .prepare(`SELECT tweet_id, library_layer FROM bookmarks WHERE tweet_id IN (${placeholders})`)
+      .bind(...chunk)
+      .all<{ tweet_id: string; library_layer?: string }>()
+    for (const row of res.results ?? []) {
+      if (row.tweet_id) existingLayerById.set(row.tweet_id, row.library_layer || 'hot')
     }
   }
 
   const posts = normalized.filter((p) => {
-    if (p.library_layer === 'cold' && existingHotIds.has(p.tweet_id)) {
+    if (p.library_layer === 'cold' && existingLayerById.get(p.tweet_id) === 'hot') {
       skipped++
       return false
     }
@@ -129,6 +128,7 @@ export async function upsertMirrorBatch(
   const stmts: D1PreparedStatement[] = []
 
   for (const p of posts) {
+    const isExisting = existingLayerById.has(p.tweet_id)
     const layer: LibraryLayer = p.library_layer === 'cold' ? 'cold' : 'hot'
     const previewMedia = p.media.slice(0, 4)
     const tldrSummary = p.tldr?.summary?.trim() || ''
@@ -214,14 +214,18 @@ export async function upsertMirrorBatch(
         ),
     )
 
-    stmts.push(db.prepare('DELETE FROM bookmark_tags WHERE tweet_id = ?').bind(p.tweet_id))
+    if (isExisting) {
+      stmts.push(db.prepare('DELETE FROM bookmark_tags WHERE tweet_id = ?').bind(p.tweet_id))
+    }
     for (const tag of p.tags) {
       stmts.push(
         db.prepare('INSERT OR IGNORE INTO bookmark_tags (tweet_id, tag) VALUES (?, ?)').bind(p.tweet_id, tag),
       )
     }
 
-    stmts.push(db.prepare('DELETE FROM bookmarks_fts WHERE tweet_id = ?').bind(p.tweet_id))
+    if (isExisting) {
+      stmts.push(db.prepare('DELETE FROM bookmarks_fts WHERE tweet_id = ?').bind(p.tweet_id))
+    }
     stmts.push(
       db
         .prepare('INSERT INTO bookmarks_fts (tweet_id, search_tokens, author, folder, tags) VALUES (?, ?, ?, ?, ?)')
@@ -233,6 +237,7 @@ export async function upsertMirrorBatch(
     db
       .prepare("INSERT INTO sync_meta (key, value) VALUES ('last_synced_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .bind(String(now)),
+    db.prepare("DELETE FROM sync_meta WHERE key = 'facets_cache'"),
   )
 
   // D1 batch executes atomically; chunk into safe statement groups of ~120 statements
@@ -259,6 +264,7 @@ export async function deleteMirrorBatch(db: D1Database, rawIds: string[]): Promi
     db
       .prepare("INSERT INTO sync_meta (key, value) VALUES ('last_synced_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .bind(String(now)),
+    db.prepare("DELETE FROM sync_meta WHERE key = 'facets_cache'"),
   )
 
   const STMT_CHUNK = 120
@@ -453,13 +459,29 @@ export async function listBookmarks(
       LIMIT ? OFFSET ?
     `
 
-    const [countRes, rowsRes] = await Promise.all([
-      db.prepare(countSql).bind(...qBindings).first<{ cnt: number }>(),
-      db.prepare(dataSql).bind(...qBindings, limit, offset).all<BookmarkRow>(),
-    ])
+    const useCachedLayerCount =
+      mode === 'none' &&
+      !qJoins &&
+      (qWhere.length === 0 || (qWhere.length === 1 && (params.layer === 'hot' || params.layer === 'cold')))
 
-    const total = Number(countRes?.cnt ?? 0)
-    const items = (rowsRes.results ?? []).map(rowToCard)
+    let total = 0
+    let items: BookmarkCardItem[] = []
+    if (useCachedLayerCount) {
+      const [facets, rowsRes] = await Promise.all([
+        getFacets(db),
+        db.prepare(dataSql).bind(...qBindings, limit, offset).all<BookmarkRow>(),
+      ])
+      total = params.layer === 'hot' ? facets.hot_count : params.layer === 'cold' ? facets.cold_count : facets.total
+      items = (rowsRes.results ?? []).map(rowToCard)
+    } else {
+      const [countRes, rowsRes] = await Promise.all([
+        db.prepare(countSql).bind(...qBindings).first<{ cnt: number }>(),
+        db.prepare(dataSql).bind(...qBindings, limit, offset).all<BookmarkRow>(),
+      ])
+      total = Number(countRes?.cnt ?? 0)
+      items = (rowsRes.results ?? []).map(rowToCard)
+    }
+
     return { total, items }
   }
 
@@ -494,6 +516,17 @@ export async function getBookmarkDetail(db: D1Database, tweetId: string): Promis
 }
 
 export async function getFacets(db: D1Database): Promise<FacetsResponse> {
+  const cachedRow = await db
+    .prepare("SELECT value FROM sync_meta WHERE key = 'facets_cache'")
+    .first<{ value: string }>()
+    .catch(() => null)
+  if (cachedRow?.value) {
+    const cached = safeJsonParse<FacetsResponse | null>(cachedRow.value, null)
+    if (cached && typeof cached.total === 'number' && typeof cached.hot_count === 'number') {
+      return cached
+    }
+  }
+
   const [statsRow, syncRow, foldersRes, tagsRes] = await Promise.all([
     db
       .prepare(
@@ -528,7 +561,7 @@ export async function getFacets(db: D1Database): Promise<FacetsResponse> {
   ])
 
   const lastSynced = syncRow?.value ? Number(syncRow.value) : null
-  return {
+  const result: FacetsResponse = {
     total: Number(statsRow?.total ?? 0),
     hot_count: Number(statsRow?.hot_count ?? 0),
     cold_count: Number(statsRow?.cold_count ?? 0),
@@ -547,6 +580,14 @@ export async function getFacets(db: D1Database): Promise<FacetsResponse> {
       count: Number(r.count),
     })),
   }
+
+  await db
+    .prepare("INSERT INTO sync_meta (key, value) VALUES ('facets_cache', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(result))
+    .first()
+    .catch(() => {})
+
+  return result
 }
 
 /** Deterministic daily selection prioritizing S-tier/TLDR/long-form bookmarks. */
