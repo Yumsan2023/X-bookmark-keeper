@@ -25,6 +25,7 @@ import {
   logoutReader,
   UnauthorizedError,
   type FilterKind,
+  type LayerKind,
   type SortKind,
 } from './api'
 import { listCachedPostIds, loadThemePref, resolveTheme, saveThemePref, type ThemePref } from './offline-cache'
@@ -54,11 +55,18 @@ const FILTER_PILLS: { id: FilterKind; label: string }[] = [
   { id: 'media', label: '图/视频' },
 ]
 
+const LAYER_OPTIONS: { id: LayerKind; label: string }[] = [
+  { id: 'all', label: '全库' },
+  { id: 'hot', label: '热库' },
+  { id: 'cold', label: '冷库' },
+]
+
 const SORT_OPTIONS: { id: SortKind; label: string }[] = [
   { id: 'saved_desc', label: '最新收藏' },
   { id: 'created_desc', label: '最新发布' },
-  { id: 'likes_desc', label: '最多点赞' },
   { id: 'views_desc', label: '最多浏览' },
+  { id: 'likes_desc', label: '最多点赞' },
+  { id: 'bookmarks_desc', label: '最多收藏' },
 ]
 
 export function App() {
@@ -75,6 +83,7 @@ export function App() {
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [folder, setFolder] = useState('')
   const [tag, setTag] = useState('')
+  const [layer, setLayer] = useState<LayerKind>('all')
   const [filter, setFilter] = useState<FilterKind>('all')
   const [sort, setSort] = useState<SortKind>('saved_desc')
   const [timePreset, setTimePreset] = useState<TimePresetId>('all')
@@ -158,6 +167,7 @@ export function App() {
           q: debouncedQuery || undefined,
           folder: folder || undefined,
           tag: tag || undefined,
+          layer,
           filter,
           sort,
           since,
@@ -180,7 +190,7 @@ export function App() {
         setLoadingMore(false)
       }
     },
-    [authState, debouncedQuery, folder, tag, filter, sort, timePreset],
+    [authState, debouncedQuery, folder, tag, layer, filter, sort, timePreset],
   )
 
   useEffect(() => {
@@ -622,9 +632,33 @@ export function App() {
                 )}
               </div>
 
-              {/* Filter pills + Sort */}
+              {/* Filter pills + Layer switch + Sort */}
               <div className="flex items-center gap-2">
                 <div className="no-scrollbar flex flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
+                  <div
+                    className="inline-flex shrink-0 items-center rounded-full border p-0.5"
+                    style={{ background: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                    role="group"
+                    aria-label="书签库分层"
+                  >
+                    {LAYER_OPTIONS.map((opt) => {
+                      const active = layer === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setLayer(opt.id)}
+                          className="rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors"
+                          style={{
+                            background: active ? 'var(--surface)' : 'transparent',
+                            color: active ? 'var(--accent)' : 'var(--muted)',
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
                   {FILTER_PILLS.map((p) => {
                     const active = filter === p.id
                     return (
@@ -718,7 +752,7 @@ export function App() {
             </div>
           )}
 
-          {!loading && (debouncedQuery || folder || tag || filter !== 'all' || timePreset !== 'all') && (
+          {!loading && (debouncedQuery || folder || tag || layer !== 'all' || filter !== 'all' || timePreset !== 'all') && (
             <div className="px-1 text-xs" style={{ color: 'var(--muted)' }}>
               命中 {total.toLocaleString()} 条书签
             </div>

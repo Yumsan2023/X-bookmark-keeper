@@ -1,7 +1,8 @@
 import type { BookmarkCardItem, FacetsResponse, MirrorPostPayload } from '../worker/types'
 
 export type FilterKind = 'all' | 'tldr' | 'long' | 'x_article' | 'note' | 'media'
-export type SortKind = 'saved_desc' | 'created_desc' | 'likes_desc' | 'views_desc'
+export type LayerKind = 'all' | 'hot' | 'cold'
+export type SortKind = 'saved_desc' | 'created_desc' | 'views_desc' | 'likes_desc' | 'bookmarks_desc'
 
 export interface ListResponse {
   items: BookmarkCardItem[]
@@ -61,6 +62,7 @@ export async function fetchBookmarks(params: {
   q?: string
   folder?: string
   tag?: string
+  layer?: LayerKind
   filter?: FilterKind
   sort?: SortKind
   since?: number
@@ -72,6 +74,7 @@ export async function fetchBookmarks(params: {
   if (params.q?.trim()) sp.set('q', params.q.trim())
   if (params.folder) sp.set('folder', params.folder)
   if (params.tag) sp.set('tag', params.tag)
+  if (params.layer && params.layer !== 'all') sp.set('layer', params.layer)
   if (params.filter && params.filter !== 'all') sp.set('filter', params.filter)
   if (params.sort) sp.set('sort', params.sort)
   if (params.since && Number.isFinite(params.since)) sp.set('since', String(Math.floor(params.since)))

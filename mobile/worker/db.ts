@@ -1,5 +1,5 @@
 import { buildFtsMatchQuery, tokenize } from './tokenizer'
-import type { BookmarkCardItem, FacetsResponse, MediaItem, MirrorPostPayload } from './types'
+import type { BookmarkCardItem, FacetsResponse, LibraryLayer, MediaItem, MirrorPostPayload } from './types'
 
 const MAX_UPSERT_BATCH = 250
 const MAX_DELETE_BATCH = 500
@@ -61,6 +61,7 @@ function normalizeMirrorPost(raw: MirrorPostPayload): MirrorPostPayload | null {
     ...raw,
     tweet_id: tweetId,
     sort_index: String(raw.sort_index || ''),
+    library_layer: raw.library_layer === 'cold' ? 'cold' : 'hot',
     screen_name: String(raw.screen_name || ''),
     name: String(raw.name || ''),
     avatar: String(raw.avatar || ''),
@@ -92,14 +93,43 @@ export async function upsertMirrorBatch(
   db: D1Database,
   rawPosts: MirrorPostPayload[],
 ): Promise<{ upserted: number; skipped: number }> {
-  const posts = rawPosts.slice(0, MAX_UPSERT_BATCH).map(normalizeMirrorPost).filter(Boolean) as MirrorPostPayload[]
-  const skipped = Math.min(rawPosts.length, MAX_UPSERT_BATCH) - posts.length
+  const normalized = rawPosts.slice(0, MAX_UPSERT_BATCH).map(normalizeMirrorPost).filter(Boolean) as MirrorPostPayload[]
+  let skipped = Math.min(rawPosts.length, MAX_UPSERT_BATCH) - normalized.length
+  if (!normalized.length) return { upserted: 0, skipped }
+
+  // Dual-source protection (ADR-0004): incoming 'cold' records must NEVER downgrade
+  // or overwrite existing 'hot' records (preserving desktop Notes, Locked TLDRs, tags & FTS).
+  const coldIds = normalized.filter((p) => p.library_layer === 'cold').map((p) => p.tweet_id)
+  const existingHotIds = new Set<string>()
+  if (coldIds.length > 0) {
+    const ID_CHUNK = 90
+    for (let i = 0; i < coldIds.length; i += ID_CHUNK) {
+      const chunk = coldIds.slice(i, i + ID_CHUNK)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const res = await db
+        .prepare(`SELECT tweet_id FROM bookmarks WHERE library_layer = 'hot' AND tweet_id IN (${placeholders})`)
+        .bind(...chunk)
+        .all<{ tweet_id: string }>()
+      for (const row of res.results ?? []) {
+        if (row.tweet_id) existingHotIds.add(row.tweet_id)
+      }
+    }
+  }
+
+  const posts = normalized.filter((p) => {
+    if (p.library_layer === 'cold' && existingHotIds.has(p.tweet_id)) {
+      skipped++
+      return false
+    }
+    return true
+  })
   if (!posts.length) return { upserted: 0, skipped }
 
   const now = Date.now()
   const stmts: D1PreparedStatement[] = []
 
   for (const p of posts) {
+    const layer: LibraryLayer = p.library_layer === 'cold' ? 'cold' : 'hot'
     const previewMedia = p.media.slice(0, 4)
     const tldrSummary = p.tldr?.summary?.trim() || ''
     const note = p.note?.trim() || ''
@@ -111,15 +141,19 @@ export async function upsertMirrorBatch(
       db
         .prepare(
           `INSERT INTO bookmarks (
-            tweet_id, sort_index, screen_name, name, avatar,
+            tweet_id, sort_index, library_layer, screen_name, name, avatar,
             created_at, saved_at, folder, article_title, text,
             tldr_summary, note, url, likes, bookmarks_count, views,
             has_image, has_video, has_quote, has_tldr, has_note,
             is_long_form, is_x_article, tags_json, preview_media_json,
             payload_json, search_tokens, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(tweet_id) DO UPDATE SET
             sort_index = excluded.sort_index,
+            library_layer = CASE
+              WHEN bookmarks.library_layer = 'hot' OR excluded.library_layer = 'hot' THEN 'hot'
+              ELSE 'cold'
+            END,
             screen_name = excluded.screen_name,
             name = excluded.name,
             avatar = excluded.avatar,
@@ -150,6 +184,7 @@ export async function upsertMirrorBatch(
         .bind(
           p.tweet_id,
           p.sort_index,
+          layer,
           p.screen_name,
           p.name,
           p.avatar,
@@ -237,8 +272,9 @@ export interface ListBookmarksParams {
   q?: string
   folder?: string
   tag?: string
+  layer?: 'all' | LibraryLayer
   filter?: 'all' | 'tldr' | 'long' | 'x_article' | 'note' | 'media'
-  sort?: 'saved_desc' | 'created_desc' | 'likes_desc' | 'views_desc'
+  sort?: 'saved_desc' | 'created_desc' | 'likes_desc' | 'views_desc' | 'bookmarks_desc'
   /** Inclusive lower bound on created_at (ms epoch) */
   since?: number
   /** Inclusive upper bound on created_at (ms epoch) */
@@ -250,6 +286,7 @@ export interface ListBookmarksParams {
 interface BookmarkRow {
   tweet_id: string
   sort_index: string
+  library_layer?: string
   screen_name: string
   name: string
   avatar: string
@@ -279,6 +316,7 @@ function rowToCard(r: BookmarkRow): BookmarkCardItem {
   return {
     tweet_id: r.tweet_id,
     sort_index: r.sort_index,
+    library_layer: r.library_layer === 'cold' ? 'cold' : 'hot',
     screen_name: r.screen_name,
     name: r.name,
     avatar: r.avatar,
@@ -313,6 +351,8 @@ function buildOrderBy(sort: ListBookmarksParams['sort']): string {
       return 'b.likes DESC, b.sort_index DESC'
     case 'views_desc':
       return 'b.views DESC, b.sort_index DESC'
+    case 'bookmarks_desc':
+      return 'b.bookmarks_count DESC, b.sort_index DESC'
     case 'saved_desc':
     default:
       return 'b.sort_index DESC, b.saved_at DESC'
@@ -343,6 +383,11 @@ export async function listBookmarks(
     joins += ' INNER JOIN bookmark_tags bt ON bt.tweet_id = b.tweet_id '
     where.push('bt.tag = ?')
     bindings.push(params.tag)
+  }
+
+  if (params.layer === 'hot' || params.layer === 'cold') {
+    where.push('b.library_layer = ?')
+    bindings.push(params.layer)
   }
 
   switch (params.filter) {
@@ -396,7 +441,7 @@ export async function listBookmarks(
     const countSql = `SELECT COUNT(*) AS cnt FROM bookmarks b ${qJoins} ${whereSql}`
     const dataSql = `
       SELECT
-        b.tweet_id, b.sort_index, b.screen_name, b.name, b.avatar,
+        b.tweet_id, b.sort_index, b.library_layer, b.screen_name, b.name, b.avatar,
         b.created_at, b.saved_at, b.folder, b.article_title, b.text,
         b.tldr_summary, b.note, b.url, b.likes, b.bookmarks_count, b.views,
         b.has_image, b.has_video, b.has_quote, b.has_tldr, b.has_note,
@@ -454,6 +499,8 @@ export async function getFacets(db: D1Database): Promise<FacetsResponse> {
       .prepare(
         `SELECT
           COUNT(*) AS total,
+          COALESCE(SUM(CASE WHEN library_layer = 'hot' THEN 1 ELSE 0 END), 0) AS hot_count,
+          COALESCE(SUM(CASE WHEN library_layer = 'cold' THEN 1 ELSE 0 END), 0) AS cold_count,
           COALESCE(SUM(has_tldr), 0) AS tldr_count,
           COALESCE(SUM(has_note), 0) AS note_count,
           COALESCE(SUM(is_long_form), 0) AS long_form_count,
@@ -463,6 +510,8 @@ export async function getFacets(db: D1Database): Promise<FacetsResponse> {
       )
       .first<{
         total: number
+        hot_count: number
+        cold_count: number
         tldr_count: number
         note_count: number
         long_form_count: number
@@ -481,6 +530,8 @@ export async function getFacets(db: D1Database): Promise<FacetsResponse> {
   const lastSynced = syncRow?.value ? Number(syncRow.value) : null
   return {
     total: Number(statsRow?.total ?? 0),
+    hot_count: Number(statsRow?.hot_count ?? 0),
+    cold_count: Number(statsRow?.cold_count ?? 0),
     tldr_count: Number(statsRow?.tldr_count ?? 0),
     note_count: Number(statsRow?.note_count ?? 0),
     long_form_count: Number(statsRow?.long_form_count ?? 0),
@@ -515,22 +566,37 @@ export async function getDailyReview(
   }
   const absHash = Math.abs(hash)
 
-  // Prefer high-value bookmarks (has TLDR or long-form or high likes)
-  const poolCountRow = await db
-    .prepare('SELECT COUNT(*) AS cnt FROM bookmarks WHERE has_tldr = 1 OR is_long_form = 1 OR likes >= 200')
-    .first<{ cnt: number }>()
-  const poolCount = Number(poolCountRow?.cnt ?? 0)
+  // Prefer Hot Library high-value bookmarks (ADR-0004: keep Cold Archive out of Daily Review unless no Hot items exist)
+  const hotPoolCount = Number(
+    (
+      await db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM bookmarks WHERE library_layer = 'hot' AND (has_tldr = 1 OR is_long_form = 1 OR likes >= 200)",
+        )
+        .first<{ cnt: number }>()
+    )?.cnt ?? 0,
+  )
+  const hotTotalCount = Number(
+    (await db.prepare("SELECT COUNT(*) AS cnt FROM bookmarks WHERE library_layer = 'hot'").first<{ cnt: number }>())
+      ?.cnt ?? 0,
+  )
 
-  const usePool = poolCount >= safeLimit
-  const totalCount = usePool
-    ? poolCount
-    : Number((await db.prepare('SELECT COUNT(*) AS cnt FROM bookmarks').first<{ cnt: number }>())?.cnt ?? 0)
+  let whereClause = ''
+  let totalCount = 0
+  if (hotPoolCount >= safeLimit) {
+    whereClause = "WHERE library_layer = 'hot' AND (has_tldr = 1 OR is_long_form = 1 OR likes >= 200)"
+    totalCount = hotPoolCount
+  } else if (hotTotalCount > 0) {
+    whereClause = "WHERE library_layer = 'hot'"
+    totalCount = hotTotalCount
+  } else {
+    totalCount = Number((await db.prepare('SELECT COUNT(*) AS cnt FROM bookmarks').first<{ cnt: number }>())?.cnt ?? 0)
+  }
   if (totalCount === 0) return []
 
   // Spread picks across the library using deterministic stride offsets
   const picked: BookmarkCardItem[] = []
   const seen = new Set<string>()
-  const whereClause = usePool ? 'WHERE has_tldr = 1 OR is_long_form = 1 OR likes >= 200' : ''
 
   for (let i = 0; i < safeLimit; i++) {
     const step = Math.floor(totalCount / safeLimit) || 1
@@ -538,7 +604,7 @@ export async function getDailyReview(
     const row = await db
       .prepare(
         `SELECT
-          tweet_id, sort_index, screen_name, name, avatar,
+          tweet_id, sort_index, library_layer, screen_name, name, avatar,
           created_at, saved_at, folder, article_title, text,
           tldr_summary, note, url, likes, bookmarks_count, views,
           has_image, has_video, has_quote, has_tldr, has_note,

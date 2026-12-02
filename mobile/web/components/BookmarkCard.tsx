@@ -68,6 +68,15 @@ export function BookmarkCard({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {item.library_layer === 'cold' && (
+            <span
+              className="rounded-full px-1.5 py-0.5 text-[10px]"
+              style={{ background: 'var(--surface-2)', color: 'var(--muted)' }}
+              title="冷库归档"
+            >
+              冷库
+            </span>
+          )}
           {offlineReady && (
             <span
               className="rounded-full px-1.5 py-0.5 text-[10px]"

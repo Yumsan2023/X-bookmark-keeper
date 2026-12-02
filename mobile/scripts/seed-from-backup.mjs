@@ -11,12 +11,17 @@
  *     --key "$SYNC_API_KEY"
  *
  * Options:
- *   --backup <path>     Required. Path to hot_library_backup.json or full backup JSON.
+ *   --backup <path>     Required. Path to hot_library_backup.json or full_classified_backup.json.
  *   --tldr <path>       Optional. Path to tldr_patch.json or tldr_checkpoint.jsonl to merge in-memory before upload.
  *   --endpoint <url>    Required (or env CLOUD_MIRROR_ENDPOINT). Worker base URL, e.g. http://127.0.0.1:8787
  *   --key <secret>      Required (or env SYNC_API_KEY). Sync API Key.
- *   --batch <n>         Batch size (default 150, max 250).
- *   --concurrency <n>   Concurrent batch uploads (default 3).
+ *   --layer <mode>      Layer assignment: auto (default: tier:S/A->hot, tier:B->cold, tier:D excluded) | hot | cold.
+ *   --only-cold         Only upload posts classified as library_layer='cold' (useful if Hot Library is already seeded).
+ *   --include-d         Include tier:D cleanup candidates (excluded by default per ADR-0004).
+ *   --state-file <path> Resumable checkpoint JSON file storing uploaded tweet_ids across daily runs.
+ *   --max-posts <n>     Cap posts uploaded in a single run (e.g. 7000 for D1 free-tier 100k writes/day; 0 = unlimited).
+ *   --batch <n>         Batch size (default 40, max 250).
+ *   --concurrency <n>   Concurrent batch uploads (default 1).
  *   --dry-run           Parse and count eligible posts without sending network requests.
  */
 import fs from 'node:fs'
@@ -28,6 +33,11 @@ function parseArgs(argv) {
     tldr: '',
     endpoint: process.env.CLOUD_MIRROR_ENDPOINT || '',
     key: process.env.SYNC_API_KEY || '',
+    layer: 'auto',
+    onlyCold: false,
+    includeD: false,
+    stateFile: '',
+    maxPosts: 0,
     batch: 40,
     concurrency: 1,
     delayMs: 350,
@@ -38,10 +48,15 @@ function parseArgs(argv) {
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--dry-run') out.dryRun = true
+    else if (a === '--only-cold') out.onlyCold = true
+    else if (a === '--include-d') out.includeD = true
     else if (a === '--backup') out.backup = argv[++i] || ''
     else if (a === '--tldr') out.tldr = argv[++i] || ''
     else if (a === '--endpoint') out.endpoint = argv[++i] || ''
     else if (a === '--key') out.key = argv[++i] || ''
+    else if (a === '--layer') out.layer = argv[++i] || 'auto'
+    else if (a === '--state-file') out.stateFile = argv[++i] || ''
+    else if (a === '--max-posts') out.maxPosts = Math.max(0, Number(argv[++i]) || 0)
     else if (a === '--batch') out.batch = Math.min(250, Math.max(5, Number(argv[++i]) || 40))
     else if (a === '--concurrency') out.concurrency = Math.min(8, Math.max(1, Number(argv[++i]) || 1))
     else if (a === '--delay') out.delayMs = Math.max(0, Number(argv[++i]) || 0)
@@ -49,6 +64,41 @@ function parseArgs(argv) {
     else if (a === '--limit') out.limit = Math.max(0, Number(argv[++i]) || 0)
   }
   return out
+}
+
+function classifyLayer(post, layerMode, includeD) {
+  const tags = Array.isArray(post.tags) ? post.tags.map(String) : []
+  const isTierD = tags.some((t) => t.startsWith('tier:D'))
+  if (isTierD && !includeD) return null
+  if (layerMode === 'hot' || layerMode === 'cold') return layerMode
+  const isTierB = tags.some((t) => t.startsWith('tier:B'))
+  return isTierB ? 'cold' : 'hot'
+}
+
+function loadStateIds(stateFile) {
+  if (!stateFile) return new Set()
+  const resolved = path.resolve(stateFile)
+  if (!fs.existsSync(resolved)) return new Set()
+  try {
+    const parsed = JSON.parse(fs.readFileSync(resolved, 'utf8'))
+    if (Array.isArray(parsed?.uploaded_ids)) {
+      return new Set(parsed.uploaded_ids.map(String))
+    }
+  } catch {
+    console.warn(`Warning: failed to parse state file ${resolved}, starting fresh.`)
+  }
+  return new Set()
+}
+
+function saveStateIds(stateFile, uploadedSet) {
+  if (!stateFile) return
+  const resolved = path.resolve(stateFile)
+  fs.mkdirSync(path.dirname(resolved), { recursive: true })
+  fs.writeFileSync(
+    resolved,
+    JSON.stringify({ updated_at: new Date().toISOString(), count: uploadedSet.size, uploaded_ids: [...uploadedSet] }),
+    'utf8',
+  )
 }
 
 const segmenter =
@@ -139,7 +189,7 @@ function loadTldrMap(tldrPath) {
   return map
 }
 
-function toMirrorPayload(post, tldrOverlay) {
+function toMirrorPayload(post, tldrOverlay, libraryLayer = 'hot') {
   const tldr = post.tldr?.summary?.trim() ? post.tldr : tldrOverlay
   const isXArticle = isXArticlePost(post)
   const effectiveLen = extractEffectiveText(post).length
@@ -170,6 +220,7 @@ function toMirrorPayload(post, tldrOverlay) {
   return {
     tweet_id: String(post.tweet_id),
     sort_index: String(post.sort_index || ''),
+    library_layer: libraryLayer === 'cold' ? 'cold' : 'hot',
     user_id: String(post.user_id || ''),
     screen_name: String(post.screen_name || ''),
     name: String(post.name || ''),
@@ -252,27 +303,54 @@ async function main() {
     console.log(`Loaded ${tldrMap.size.toLocaleString()} TLDR records from ${args.tldr}`)
   }
 
-  const eligible = rawPosts.filter(
+  const activeBookmarks = rawPosts.filter(
     (p) => p && (p.source ?? 'bookmark') === 'bookmark' && p.status !== 'unbookmarked',
   )
-  console.log(`Total posts in file: ${rawPosts.length.toLocaleString()} → Eligible Hot Library: ${eligible.length.toLocaleString()}`)
 
+  let hotCount = 0
+  let coldCount = 0
+  let excludedDCount = 0
   let withTldr = 0
-  const allPayloads = eligible.map((p) => {
-    const item = toMirrorPayload(p, tldrMap.get(String(p.tweet_id)))
+  const allPayloads = []
+
+  for (const p of activeBookmarks) {
+    const layer = classifyLayer(p, args.layer, args.includeD)
+    if (!layer) {
+      excludedDCount++
+      continue
+    }
+    if (layer === 'hot') hotCount++
+    else coldCount++
+    if (args.onlyCold && layer !== 'cold') continue
+
+    const item = toMirrorPayload(p, tldrMap.get(String(p.tweet_id)), layer)
     if (item.has_tldr) withTldr++
-    return item
-  })
+    allPayloads.push(item)
+  }
+
   // Sort newest first so even partial/resumed uploads deliver the newest bookmarks first
   allPayloads.sort((a, b) => b.sort_index.localeCompare(a.sort_index) || b.saved_at - a.saved_at)
-  const sliceEnd = args.limit > 0 ? args.offset + args.limit : allPayloads.length
-  const payloads = allPayloads.slice(args.offset, sliceEnd)
+
+  const uploadedState = loadStateIds(args.stateFile)
+  const pendingAfterState = args.stateFile
+    ? allPayloads.filter((p) => !uploadedState.has(p.tweet_id))
+    : allPayloads
+
+  const sliceEnd = args.limit > 0 ? args.offset + args.limit : pendingAfterState.length
+  let payloads = pendingAfterState.slice(args.offset, sliceEnd)
+  if (args.maxPosts > 0 && payloads.length > args.maxPosts) {
+    payloads = payloads.slice(0, args.maxPosts)
+  }
+
   console.log(
-    `Prepared ${payloads.length.toLocaleString()} mirror payloads (total eligible: ${allPayloads.length.toLocaleString()}, with TLDR: ${withTldr.toLocaleString()}, offset=${args.offset})`,
+    `Total posts: ${rawPosts.length.toLocaleString()} | Eligible: hot=${hotCount.toLocaleString()}, cold=${coldCount.toLocaleString()}, excluded_tier_d=${excludedDCount.toLocaleString()}`,
+  )
+  console.log(
+    `Queue: target=${allPayloads.length.toLocaleString()}, already_seeded=${(allPayloads.length - pendingAfterState.length).toLocaleString()}, remaining=${pendingAfterState.length.toLocaleString()}, this_run=${payloads.length.toLocaleString()} (with TLDR: ${withTldr.toLocaleString()})`,
   )
 
-  if (args.dryRun) {
-    console.log('Dry-run complete. No network requests sent.')
+  if (args.dryRun || payloads.length === 0) {
+    console.log(payloads.length === 0 ? 'Nothing left to upload!' : 'Dry-run complete. No network requests sent.')
     return
   }
 
@@ -291,6 +369,8 @@ async function main() {
       const idx = cursor++
       const batch = batches[idx]
       await postBatchWithRetry(endpoint, args.key.trim(), batch)
+      for (const item of batch) uploadedState.add(item.tweet_id)
+      saveStateIds(args.stateFile, uploadedState)
       if (args.delayMs > 0) await new Promise((r) => setTimeout(r, args.delayMs))
       completedBatches++
       uploadedPosts += batch.length
@@ -303,6 +383,11 @@ async function main() {
   }
 
   await Promise.all(Array.from({ length: Math.min(args.concurrency, batches.length) }, () => worker()))
+
+  const remainingAfterRun = pendingAfterState.length - uploadedPosts
+  if (remainingAfterRun > 0) {
+    console.log(`Batch cap reached. Remaining to upload in future runs: ${remainingAfterRun.toLocaleString()}`)
+  }
 
   const statsRes = await fetch(`${endpoint}/api/sync/stats`, {
     headers: { Authorization: `Bearer ${args.key.trim()}` },

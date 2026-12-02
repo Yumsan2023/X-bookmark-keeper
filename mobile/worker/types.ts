@@ -56,9 +56,12 @@ export interface Metrics {
   views: number
 }
 
+export type LibraryLayer = 'hot' | 'cold'
+
 export interface MirrorPostPayload {
   tweet_id: string
   sort_index: string
+  library_layer?: LibraryLayer
   user_id: string
   screen_name: string
   name: string
@@ -95,6 +98,7 @@ export interface MirrorPostPayload {
 export interface BookmarkCardItem {
   tweet_id: string
   sort_index: string
+  library_layer: LibraryLayer
   screen_name: string
   name: string
   avatar: string
@@ -122,6 +126,8 @@ export interface BookmarkCardItem {
 
 export interface FacetsResponse {
   total: number
+  hot_count: number
+  cold_count: number
   tldr_count: number
   note_count: number
   long_form_count: number

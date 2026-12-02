@@ -98,6 +98,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         {
           ok: true,
           count: facets.total,
+          hot_count: facets.hot_count,
+          cold_count: facets.cold_count,
           tldr_count: facets.tldr_count,
           note_count: facets.note_count,
           long_form_count: facets.long_form_count,
@@ -155,6 +157,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (path === '/api/bookmarks' && request.method === 'GET') {
     const sp = url.searchParams
+    const layerRaw = sp.get('layer')
+    const layer: ListBookmarksParams['layer'] =
+      layerRaw === 'hot' || layerRaw === 'cold' ? layerRaw : 'all'
     const filter = sp.get('filter') as ListBookmarksParams['filter']
     const sort = sp.get('sort') as ListBookmarksParams['sort']
     const sinceRaw = sp.get('since')
@@ -163,6 +168,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       q: sp.get('q') || undefined,
       folder: sp.get('folder') || undefined,
       tag: sp.get('tag') || undefined,
+      layer,
       filter: filter || 'all',
       sort: sort || 'saved_desc',
       since: sinceRaw ? Number(sinceRaw) : undefined,
