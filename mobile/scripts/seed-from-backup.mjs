@@ -256,14 +256,25 @@ function toMirrorPayload(post, tldrOverlay, libraryLayer = 'hot') {
 }
 
 async function postBatchWithRetry(endpoint, key, batch, attempt = 1) {
-  const res = await fetch(`${endpoint}/api/sync/upsert`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({ posts: batch }),
-  })
+  let res
+  try {
+    res = await fetch(`${endpoint}/api/sync/upsert`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({ posts: batch }),
+    })
+  } catch (err) {
+    if (attempt < 8) {
+      const waitMs = Math.min(15000, attempt * 1500)
+      console.warn(`  [retry ${attempt}] network error (${err?.message || err}), cooling down ${(waitMs / 1000).toFixed(1)}s...`)
+      await new Promise((r) => setTimeout(r, waitMs))
+      return postBatchWithRetry(endpoint, key, batch, attempt + 1)
+    }
+    throw err
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     const isOverloaded = text.includes('overloaded') || text.includes('10 second')
