@@ -1,9 +1,10 @@
 import { dispatch as dispatchStrike, setForYouBookmarkRunner } from '@/strike/lib/store.js'
-import { handlePartnershipStats } from './partnership'
-import { installKeywordMenus } from './keyword-menu'
 import { registerAuthCapture } from './auth-capture'
 import { installDnrRules } from './dnr'
-import { handleMessage, recoverInterrupted, runForYouBookmarkQueue, startSync } from './messaging'
+import { client, handleMessage, recoverInterrupted, runForYouBookmarkQueue, startSync } from './messaging'
+import { handleAssistantMessage, initAssistant, isAssistantMessage } from '@/assistant/background'
+import { runXActions } from './actions'
+import { CLOUD_MIRROR_ALARM, flushCloudMirrorQueue } from '@/cloud/sync-queue'
 import type { BgRequest } from '@/shared/types'
 
 function isStrikeMessage(msg: unknown): msg is { type: string } {
@@ -13,15 +14,16 @@ function isStrikeMessage(msg: unknown): msg is { type: string } {
 
 // MV3: 所有事件监听必须在 service worker 顶层同步注册
 registerAuthCapture()
-installKeywordMenus()
 // M2：FORYOU_BOOKMARK 入队后由 store.js 在锁外触发这里执行
 //（runTask 的长等待不能占着 store 的 locked()）。
 setForYouBookmarkRunner(() => runForYouBookmarkQueue())
 
+initAssistant({ client, runXActions: (handles, action, onDone) => runXActions(client, handles, action, onDone) })
+
 chrome.runtime.onMessage.addListener((msg: BgRequest, sender, sendResponse) => {
-  // Read-only hover stats. Kept out of the strike dispatcher so it cannot mark or enqueue.
-  if ((msg as { type?: string } | null)?.type === 'PARTNERSHIP_STATS') {
-    void handlePartnershipStats(msg as { handle?: string }, sender).then(sendResponse)
+  // 刷推助手（xa/*）：小写前缀，不会落进 strike 的大写消息分发
+  if (isAssistantMessage(msg)) {
+    void handleAssistantMessage(msg as unknown as Record<string, unknown>, sender).then(sendResponse)
     return true
   }
   if (isStrikeMessage(msg)) {
@@ -34,6 +36,7 @@ chrome.runtime.onMessage.addListener((msg: BgRequest, sender, sendResponse) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'bk-resume') void startSync('resume')
+  if (alarm.name === CLOUD_MIRROR_ALARM) void flushCloudMirrorQueue()
 })
 
 chrome.runtime.onInstalled.addListener(async () => {

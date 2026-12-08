@@ -1,8 +1,14 @@
 # X Toolkit — X (Twitter) 书签知识库工作台 + 时间线实验室 (Chrome MV3 扩展)
 
-**当前版本: 2.1.2** — 面向超大规模书签库（60,000+ 条）重构的 **Linear / Readwise 风格知识工作台**。支持热冷分离架构（离线 Python SQLite 冷库 + 本地 `bge-m3` / LLM 归类 + 扩展内 22MB 精选热库）、打开 `x.com` 自动识别登录账号静默增量同步、10 大领域文件夹拖拽归类、每日唤醒（Daily Review）、安全清理队列（防回灌墓碑 + 限速取消收藏）、Notion 直推与自包含离线 HTML 导出；并将 **For You 智能策展**与 **Strike Ledger 打击账本**统一收拢到可选的「时间线实验室」（默认无打扰）。
+**当前版本: 2.2.0** — 面向超大规模书签库（60,000+ 条）重构的 **Linear / Readwise 风格知识工作台**。支持热冷分离架构（离线 Python SQLite 冷库 + 本地 `bge-m3` / LLM 归类 + 扩展内精选热库）、打开 `x.com` 自动识别登录账号静默增量同步、离线长文摘要（**TLDR Patch**）、本地模型刷推助手（**X Assistant**）、Cloudflare Workers + D1 只读 **Mobile Reader** PWA、10 大领域文件夹归类、每日唤醒（Daily Review）、安全清理队列（防回灌墓碑 + 限速取消收藏）、Notion 直推与自包含离线 HTML 导出。
 
 本地书签库 IndexedDB 名仍为 `bookmark-keeper`（Dexie schema 已平滑升级至 v7），旧库可直接升级。请停用单独安装的旧版 X Strike Ledger，避免重复注入内容脚本。
+
+### v2.2.0 核心升级亮点
+- **X Assistant（本地 LM Studio 刷推助手）**：本地 `bge-m3` 向量 + JSON-schema LLM，支持 5 类噪声过滤与三级梯队、`Alt+T` 快速拾取、For You 刷推 Copilot（色条 + 推荐理由 + 噪声折叠 + 反馈）、手动 AI 预读简报（Top 20）、限速 Autopilot 自动巡航与 3-tab 助手面板。
+- **离线长文摘要（TLDR Patch，ADR-0001）**：支持导出待摘要队列（Pending TLDR Queue）→ 离线批处理生成结构化中文 TLDR → 增量无损合入，带 `source_hash` 指纹与人工编辑锁（Locked TLDR），与个人笔记（Note）严格分离。
+- **Mobile Reader PWA + 全库分层 Cloud Mirror（ADR-0002 ~ 0004）**：独立 `mobile/` 子工程，基于 Cloudflare Workers + D1 与 `Intl.Segmenter('zh')` 预分词 CJK FTS5，支持 Hot + Cold 全库分层浏览、按收藏数/点赞/浏览排序与断点续传灌库，桌面扩展作为唯一写源单向增量推送。
+- **阅读与补全体验全面升级**：连续自动分批补全（单条限速 + 批间 8–15s 冷却 + 随时暂停 + 2 次 429 熔断）、居中展开阅读器、全帖多图键盘灯箱画廊、紧凑表格排版修复、`.modal` 弹窗主题对齐，以及 Chrome 扩展与 Mobile PWA 双端全新极光蓝紫图标。
 
 ### v2.1.0 核心升级亮点
 - **X 文章与引用文章全文 + 配图无损抓取**：支持 Draft.js `content_state` 富文本（标题、引用、代码块、内嵌图片灯箱）解析；新增「X 文章 / 长推文 / 深度长Quote」独立视图、全库残缺体检与可续跑批量补全队列、以及可随时中断的停止补全控制。
@@ -20,7 +26,7 @@
 <details>
 <summary><strong>English summary</strong></summary>
 
-Chrome MV3 extension **X Toolkit v2.1.2**. A Readwise/Linear-inspired local knowledge workbench for X bookmarks with hot/cold architecture (`data-pipeline/` offline SQLite + local `bge-m3` funnel), silent auto-sync on opening `x.com`, full-text Chinese/English search with keyword highlighting, X Article full-body + image repair, quote-to-Notion annotation, Daily Review, rate-limited Safe Cleanup Queue with cold tombstones, self-contained HTML / Obsidian export, plus an optional non-intrusive Timeline Lab (For You curation + Strike Ledger). MIT License.
+Chrome MV3 extension **X Toolkit v2.2.0**. A Readwise/Linear-inspired local knowledge workbench for 60,000+ X bookmarks with hot/cold architecture (`data-pipeline/` offline SQLite + local `bge-m3` funnel), silent auto-sync on opening `x.com`, offline structured **TLDR Patch** summaries, local-LLM **X Assistant** (LM Studio copilot, noise filter & pre-scroll brief), read-only Cloudflare Workers + D1 **Mobile Reader** PWA, full-text Chinese/English search with keyword highlighting, X Article full-body + image auto-batched repair, centered reader & multi-image lightbox, quote-to-Notion annotation, Daily Review, rate-limited Safe Cleanup Queue with cold tombstones, and self-contained HTML / Obsidian export. MIT License.
 
 Step-by-step: [docs/USAGE.md](./docs/USAGE.md) · Develop: [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) · Offline Pipeline: [data-pipeline/README.md](./data-pipeline/README.md) · Contribute: [CONTRIBUTING.md](./CONTRIBUTING.md)
 

@@ -7,7 +7,7 @@ import {
   Layers,
   Trash2,
   RefreshCw,
-  FlaskConical,
+  Waves,
   Settings,
   Search,
   Sun,
@@ -35,6 +35,9 @@ import {
   MessageSquareQuote,
   Calendar,
   Loader2,
+  Lock,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react'
 import { APP_VERSION } from '@/backup/full'
 import { enqueuePostsForCleanup, getCleanupSummary } from '@/db/cleanup'
@@ -80,8 +83,10 @@ import { HighlightText, findMatchedSnippet } from './HighlightText'
 import { DailyReviewView } from './DailyReviewView'
 import { CleanupQueueView } from './CleanupQueueView'
 import { SyncRepairView } from './SyncRepairView'
-import { TimelineLabView } from './TimelineLabView'
+import { AssistantView } from './assistant/AssistantView'
+import { useJunkAuthors } from './assistant/shared'
 import { SettingsV2View } from './SettingsV2View'
+import { TldrPatchPanel } from './TldrPatchPanel'
 
 type NavView =
   | 'library'
@@ -112,15 +117,24 @@ function triggerDownload(filename: string, content: string | Uint8Array, mime: s
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+function formatTablePreviewText(raw: string): string {
+  return raw
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/(^|\n)\s*#{1,6}\s+/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function Workbench({ mode }: { mode: 'full' | 'side' }) {
   const [settings, save] = useSettings()
   const lib = useLibrary()
+  const junkAuthors = useJunkAuthors()
   const progress = useProgress()
   const task = useTask()
 
   const initialView: NavView = useMemo(() => {
     const h = window.location.hash.replace(/^#/, '')
-    if (h === 'strike' || h === 'foryou' || h === 'lab') return 'lab'
+    if (h === 'strike' || h === 'foryou' || h === 'lab' || h === 'assistant') return 'lab'
     if (h === 'daily') return 'daily'
     if (h === 'cleanup') return 'cleanup'
     if (h === 'sync') return 'sync'
@@ -139,6 +153,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
     const saved = Number(localStorage.getItem('xt_v2_reader_w'))
     return Number.isFinite(saved) && saved >= 320 && saved <= 1100 ? saved : 500
   })
+  const [readerExpanded, setReaderExpanded] = useState<boolean>(() => localStorage.getItem('xt_v2_reader_expanded') === '1')
   const [draggingPane, setDraggingPane] = useState<'sidebar' | 'reader' | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [reportOpen, setReportOpen] = useState(false)
@@ -153,6 +168,10 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
   const [activeYear, setActiveYear] = useState<string>('') // '' = all, '2026', '2025', '2024', 'older'
   const [yearBuckets, setYearBuckets] = useState<YearBucket[]>([])
   const [mediaFilter, setMediaFilter] = useState<'' | 'image' | 'video' | 'link' | 'quote'>('')
+  const [tldrFilter, setTldrFilter] = useState<'' | 'has' | 'missing'>('')
+  const [showTldrInList, setShowTldrInList] = useState<boolean>(() => localStorage.getItem('xt_v2_show_tldr') !== '0')
+  const [expandedTldrIds, setExpandedTldrIds] = useState<Set<string>>(() => new Set())
+  const [tldrModalOpen, setTldrModalOpen] = useState(false)
   const [sort, setSort] = useState<SortKey>('saved_desc')
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState<number>(() => {
@@ -273,6 +292,8 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
       ...(activeAccount ? { accounts: [activeAccount] } : {}),
       ...(viewTags.length ? { tags: viewTags } : {}),
       ...(excludeTags.length ? { excludeTags } : {}),
+      ...(tldrFilter === 'has' ? { has: ['tldr'] } : {}),
+      ...(tldrFilter === 'missing' ? { excludeHas: ['tldr'] } : {}),
     }
 
     let since: number | undefined
@@ -291,7 +312,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
       ...(until != null ? { until } : {}),
     }
     return { fullQuery, baseFilters, filters }
-  }, [view, activeFolder, mediaFilter, debouncedQuery, activeAccount, activeTag, activeYear])
+  }, [view, activeFolder, mediaFilter, tldrFilter, debouncedQuery, activeAccount, activeTag, activeYear])
 
   const loadFeed = useCallback(async () => {
     if (!isFeedView) return
@@ -820,7 +841,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
           <div className="grid shrink-0 grid-cols-3 gap-1 border-t p-1.5" style={{ borderColor: 'var(--border)', background: 'var(--surface)' }}>
             {[
               { id: 'sync' as const, label: '同步', title: '同步与补全', icon: RefreshCw },
-              { id: 'lab' as const, label: '实验室', title: '时间线实验室', icon: FlaskConical },
+              { id: 'lab' as const, label: '刷推', title: '刷推助手', icon: Waves },
               { id: 'settings' as const, label: '设置', title: '设置与备份', icon: Settings },
             ].map((item) => {
               const Icon = item.icon
@@ -919,7 +940,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
               </div>
             ) : (
               <div className="text-sm font-semibold">
-                {view === 'daily' ? '每日唤醒' : view === 'cleanup' ? '待清理队列' : view === 'sync' ? '同步与补全' : view === 'lab' ? '时间线实验室' : '设置与备份'}
+                {view === 'daily' ? '每日唤醒' : view === 'cleanup' ? '待清理队列' : view === 'sync' ? '同步与补全' : view === 'lab' ? '刷推助手' : '设置与备份'}
               </div>
             )}
           </div>
@@ -946,11 +967,30 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
 
               <button
                 type="button"
+                onClick={() => {
+                  const next = !showTldrInList
+                  setShowTldrInList(next)
+                  localStorage.setItem('xt_v2_show_tldr', next ? '1' : '0')
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs hover:bg-[var(--hover)]"
+                style={{
+                  borderColor: showTldrInList ? 'var(--accent)' : 'var(--border)',
+                  background: showTldrInList ? 'var(--accent-soft)' : 'transparent',
+                  color: showTldrInList ? 'var(--accent)' : 'var(--muted)',
+                }}
+                title="显示或隐藏列表中长推文旁的 TLDR 摘要栏"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">TLDR</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowFilters((v) => !v)}
                 className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs hover:bg-[var(--hover)]"
                 style={{
-                  borderColor: showFilters || mediaFilter || activeTag ? 'var(--accent)' : 'var(--border)',
-                  color: showFilters || mediaFilter || activeTag ? 'var(--accent)' : 'var(--fg)',
+                  borderColor: showFilters || mediaFilter || tldrFilter || activeTag ? 'var(--accent)' : 'var(--border)',
+                  color: showFilters || mediaFilter || tldrFilter || activeTag ? 'var(--accent)' : 'var(--fg)',
                 }}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -1011,6 +1051,18 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                     <button type="button" onClick={() => void handleExport('csv')} className="flex w-full rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--hover)]">
                       📊 CSV 表格
                     </button>
+                    <div className="my-1 border-t" style={{ borderColor: 'var(--border)' }} />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExportMenu(false)
+                        setTldrModalOpen(true)
+                      }}
+                      className="flex w-full rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-[var(--hover)]"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      ✨ 长文 TLDR 队列 / 补丁导入
+                    </button>
                   </div>
                 )}
               </div>
@@ -1037,6 +1089,26 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                 {m === '' ? '全部' : m === 'image' ? '含图' : m === 'video' ? '视频' : m === 'link' ? '外链' : '引用'}
               </button>
             ))}
+            <span className="ml-2" style={{ color: 'var(--muted)' }}>TLDR：</span>
+            {([
+              { id: '', label: '全部' },
+              { id: 'has', label: '已有 TLDR' },
+              { id: 'missing', label: '无 TLDR' },
+            ] as const).map((t) => (
+              <button
+                key={t.id || 'all'}
+                type="button"
+                onClick={() => { setTldrFilter(t.id); setPage(0) }}
+                className="rounded-full border px-2.5 py-0.5"
+                style={{
+                  background: tldrFilter === t.id ? 'var(--accent-soft)' : 'transparent',
+                  borderColor: tldrFilter === t.id ? 'var(--accent)' : 'var(--border)',
+                  color: tldrFilter === t.id ? 'var(--accent)' : 'var(--muted)',
+                }}
+              >
+                {t.label}
+              </button>
+            ))}
             {lib.tags.length > 0 && (
               <>
                 <span className="ml-2" style={{ color: 'var(--muted)' }}>标签：</span>
@@ -1053,10 +1125,10 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                 </select>
               </>
             )}
-            {(activeFolder || activeAccount || activeTag || mediaFilter || query) && (
+            {(activeFolder || activeAccount || activeTag || mediaFilter || tldrFilter || query) && (
               <button
                 type="button"
-                onClick={() => { setActiveFolder(''); setActiveAccount(''); setActiveTag(''); setMediaFilter(''); setQuery(''); setPage(0) }}
+                onClick={() => { setActiveFolder(''); setActiveAccount(''); setActiveTag(''); setMediaFilter(''); setTldrFilter(''); setQuery(''); setPage(0) }}
                 className="ml-auto text-xs hover:underline"
                 style={{ color: 'var(--accent)' }}
               >
@@ -1111,7 +1183,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
               onNotify={notify}
             />
           )}
-          {view === 'lab' && <TimelineLabView />}
+          {view === 'lab' && <AssistantView onNotify={notify} />}
           {view === 'settings' && <SettingsV2View settings={settings} save={save} lib={lib} onNotify={notify} />}
 
           {/* QUOTE GROUPS VIEW */}
@@ -1317,6 +1389,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                           setActiveTag('')
                           setActiveYear('')
                           setMediaFilter('')
+                          setTldrFilter('')
                           setPage(0)
                         }}
                         className="rounded-xl border px-4 py-2 text-xs font-medium hover:border-[var(--accent)]"
@@ -1329,21 +1402,22 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                 </div>
               ) : displayMode === 'table' ? (
                 /* COMPACT TABLE MODE */
-                <div className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border)', background: 'var(--card)' }}>
-                  <table className="w-full border-collapse text-left text-xs">
+                <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--border)', background: 'var(--card)' }}>
+                  <table className="w-full min-w-[640px] table-fixed border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
-                        <th className="w-8 p-2.5"></th>
-                        <th className="w-36 p-2.5 font-medium">作者</th>
-                        <th className="p-2.5 font-medium">内容</th>
-                        <th className="w-32 p-2.5 font-medium">领域</th>
-                        <th className="w-20 p-2.5 text-right font-medium">收藏</th>
-                        <th className="w-24 p-2.5 text-right font-medium">时间</th>
+                        <th className="w-9 px-2.5 py-2"></th>
+                        <th className="w-32 px-2.5 py-2 font-medium whitespace-nowrap">作者</th>
+                        <th className="px-2.5 py-2 font-medium whitespace-nowrap">内容</th>
+                        <th className="w-28 px-2.5 py-2 font-medium whitespace-nowrap">领域</th>
+                        <th className="w-16 px-2.5 py-2 text-right font-medium whitespace-nowrap">收藏</th>
+                        <th className="w-24 px-2.5 py-2 text-right font-medium whitespace-nowrap">时间</th>
                       </tr>
                     </thead>
                     <tbody>
                       {posts.map((post, idx) => {
                         const isSel = selectedPost?.tweet_id === post.tweet_id
+                        const previewText = post.text ? formatTablePreviewText(post.text) : ''
                         return (
                           <tr
                             key={post.tweet_id}
@@ -1356,26 +1430,52 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                               background: isSel ? 'var(--row-sel)' : undefined,
                             }}
                           >
-                            <td className="p-2.5" onClick={(e) => { e.stopPropagation(); toggleCheck(post.tweet_id) }}>
+                            <td className="px-2.5 py-2 align-middle" onClick={(e) => { e.stopPropagation(); toggleCheck(post.tweet_id) }}>
                               <input type="checkbox" checked={checkedIds.has(post.tweet_id)} readOnly />
                             </td>
-                            <td className="truncate p-2.5 font-medium">
-                              @<HighlightText text={post.screen_name} terms={highlightTerms} />
+                            <td className="overflow-hidden px-2.5 py-2 align-middle font-medium" title={`@${post.screen_name}`}>
+                              <span className="inline-flex max-w-full items-center gap-1.5">
+                                <span className="truncate">@<HighlightText text={post.screen_name} terms={highlightTerms} /></span>
+                                {(() => {
+                                  const junk = junkAuthors.get(post.screen_name.toLowerCase())
+                                  if (!junk) return null
+                                  return (
+                                    <span
+                                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--warn)' }}
+                                      title={`降噪账本累计 ${junk.total} 次（${junk.label}），可按 Shift+X 移入待清理`}
+                                    >
+                                      {junk.label}
+                                    </span>
+                                  )
+                                })()}
+                              </span>
                             </td>
-                            <td className="max-w-md truncate p-2.5">
-                              {post.text ? <HighlightText text={post.text} terms={highlightTerms} /> : '(无文本)'}
+                            <td className="min-w-0 overflow-hidden px-2.5 py-2 align-middle">
+                              <div className="truncate">
+                                {previewText ? <HighlightText text={previewText} terms={highlightTerms} /> : '(无文本)'}
+                              </div>
+                              {showTldrInList && post.tldr?.summary && (
+                                <div className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--accent)' }}>
+                                  ✨ <HighlightText text={post.tldr.summary} terms={highlightTerms} />
+                                </div>
+                              )}
                             </td>
-                            <td className="p-2.5">
+                            <td className="overflow-hidden px-2.5 py-2 align-middle">
                               {post.folder && (
-                                <span className="rounded-full px-2 py-0.5 text-[10px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                                <span
+                                  className="inline-block max-w-full truncate whitespace-nowrap rounded-full px-2 py-0.5 align-middle text-[10px]"
+                                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                  title={post.folder}
+                                >
                                   {post.folder}
                                 </span>
                               )}
                             </td>
-                            <td className="p-2.5 text-right tabular-nums" style={{ color: 'var(--muted)' }}>
+                            <td className="px-2.5 py-2 align-middle text-right whitespace-nowrap tabular-nums" style={{ color: 'var(--muted)' }}>
                               {post.metrics.bookmarks.toLocaleString()}
                             </td>
-                            <td className="p-2.5 text-right tabular-nums" style={{ color: 'var(--muted)' }}>
+                            <td className="px-2.5 py-2 align-middle text-right whitespace-nowrap tabular-nums" style={{ color: 'var(--muted)' }}>
                               {post.created_at ? new Date(post.created_at).toISOString().slice(0, 10) : ''}
                             </td>
                           </tr>
@@ -1418,7 +1518,7 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                 </div>
               ) : (
                 /* DEFAULT: READWISE / LINEAR POLISHED CARDS */
-                <div className={`grid gap-2.5 ${selectedPost ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'}`}>
+                <div className={`grid gap-2.5 ${selectedPost && !readerExpanded ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'}`}>
                   {posts.map((post, idx) => {
                     const isSel = selectedPost?.tweet_id === post.tweet_id
                     const isChecked = checkedIds.has(post.tweet_id)
@@ -1452,6 +1552,19 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                                 <span className="truncate" style={{ color: 'var(--muted)' }}>
                                   @<HighlightText text={post.screen_name} terms={highlightTerms} />
                                 </span>
+                                {(() => {
+                                  const junk = junkAuthors.get(post.screen_name.toLowerCase())
+                                  if (!junk) return null
+                                  return (
+                                    <span
+                                      className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                      style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--warn)' }}
+                                      title={`降噪账本累计 ${junk.total} 次（${junk.label}），可按 Shift+X 移入待清理`}
+                                    >
+                                      {junk.label}
+                                    </span>
+                                  )
+                                })()}
                               </div>
                             </div>
                           </div>
@@ -1471,41 +1584,104 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
                           </div>
                         </div>
 
-                        <div className="flex gap-2.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="line-clamp-3 whitespace-pre-wrap break-words text-[13px] leading-snug">
-                              {post.text ? <HighlightText text={post.text} terms={highlightTerms} /> : <span style={{ color: 'var(--muted)' }}>(无正文)</span>}
-                            </div>
-                            {(() => {
-                              const matchCtx = findMatchedSnippet(post, highlightTerms)
-                              if (!matchCtx) return null
-                              return (
-                                <div
-                                  className="mt-1.5 line-clamp-2 rounded-lg border px-2 py-1 text-[11px] leading-snug"
-                                  style={{ background: 'rgba(250, 204, 21, 0.08)', borderColor: 'rgba(234, 179, 8, 0.35)', color: 'var(--fg)' }}
-                                >
-                                  <span className="mr-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
-                                    命中({matchCtx.source}):
-                                  </span>
-                                  <HighlightText text={matchCtx.snippet} terms={highlightTerms} />
-                                </div>
-                              )
-                            })()}
-                            {post.quoted?.article_title && (
-                              <div className="mt-1.5 truncate rounded-lg border px-2 py-0.5 text-[11px]" style={{ background: 'var(--card-2)', borderColor: 'var(--border)', color: 'var(--accent)' }}>
-                                📄 <HighlightText text={post.quoted.article_title} terms={highlightTerms} />
+                        <div className={`flex flex-col gap-2.5 ${showTldrInList && post.tldr?.summary && mode === 'full' ? 'md:flex-row' : ''}`}>
+                          <div className="flex min-w-0 flex-1 gap-2.5">
+                            <div className="min-w-0 flex-1">
+                              <div className="line-clamp-3 whitespace-pre-wrap break-words text-[13px] leading-snug">
+                                {post.text ? <HighlightText text={post.text} terms={highlightTerms} /> : <span style={{ color: 'var(--muted)' }}>(无正文)</span>}
                               </div>
+                              {(() => {
+                                const matchCtx = findMatchedSnippet(post, highlightTerms)
+                                if (!matchCtx) return null
+                                return (
+                                  <div
+                                    className="mt-1.5 line-clamp-2 rounded-lg border px-2 py-1 text-[11px] leading-snug"
+                                    style={{ background: 'rgba(250, 204, 21, 0.08)', borderColor: 'rgba(234, 179, 8, 0.35)', color: 'var(--fg)' }}
+                                  >
+                                    <span className="mr-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
+                                      命中({matchCtx.source}):
+                                    </span>
+                                    <HighlightText text={matchCtx.snippet} terms={highlightTerms} />
+                                  </div>
+                                )
+                              })()}
+                              {post.quoted?.article_title && (
+                                <div className="mt-1.5 truncate rounded-lg border px-2 py-0.5 text-[11px]" style={{ background: 'var(--card-2)', borderColor: 'var(--border)', color: 'var(--accent)' }}>
+                                  📄 <HighlightText text={post.quoted.article_title} terms={highlightTerms} />
+                                </div>
+                              )}
+                            </div>
+                            {thumb && (
+                              <img
+                                src={thumb}
+                                alt=""
+                                loading="lazy"
+                                className="h-16 w-16 shrink-0 rounded-lg border object-cover"
+                                style={{ borderColor: 'var(--border)' }}
+                              />
                             )}
                           </div>
-                          {thumb && (
-                            <img
-                              src={thumb}
-                              alt=""
-                              loading="lazy"
-                              className="h-16 w-16 shrink-0 rounded-lg border object-cover"
-                              style={{ borderColor: 'var(--border)' }}
-                            />
-                          )}
+
+                          {showTldrInList && post.tldr?.summary && (() => {
+                            const isExpanded = expandedTldrIds.has(post.tweet_id)
+                            const points = post.tldr.points ?? []
+                            return (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className={`order-first rounded-xl border px-2.5 py-2 text-[12px] leading-snug ${mode === 'full' ? 'md:order-last md:w-[40%] md:max-w-[290px] md:shrink-0' : ''}`}
+                                style={{
+                                  background: 'color-mix(in srgb, var(--accent) 8%, var(--surface))',
+                                  borderColor: 'color-mix(in srgb, var(--accent) 28%, var(--border))',
+                                }}
+                              >
+                                <div className="mb-1 flex items-center justify-between gap-1 text-[10.5px] font-semibold" style={{ color: 'var(--accent)' }}>
+                                  <span className="inline-flex items-center gap-1">
+                                    <Sparkles className="h-3 w-3" />
+                                    <span>TL;DR</span>
+                                    {post.tldr.edited_by_user && (
+                                      <span title="人工锁定摘要">
+                                        <Lock className="h-2.5 w-2.5 text-emerald-400" />
+                                      </span>
+                                    )}
+                                  </span>
+                                  {points.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        setExpandedTldrIds((prev) => {
+                                          const next = new Set(prev)
+                                          if (next.has(post.tweet_id)) next.delete(post.tweet_id)
+                                          else next.add(post.tweet_id)
+                                          return next
+                                        })
+                                      }}
+                                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-normal hover:bg-[var(--hover)]"
+                                      style={{ color: 'var(--muted)' }}
+                                    >
+                                      <span>{isExpanded ? '收起' : `${points.length} 要点`}</span>
+                                      {isExpanded ? <ChevronUp className="h-2.5 w-2.5" /> : <ChevronDown className="h-2.5 w-2.5" />}
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="font-medium break-words" style={{ color: 'var(--fg)' }}>
+                                  <HighlightText text={post.tldr.summary} terms={highlightTerms} />
+                                </div>
+                                {isExpanded && points.length > 0 && (
+                                  <ul className="mt-1.5 space-y-1 border-t pt-1.5 text-[11px] leading-snug" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
+                                    {points.map((pt, i) => (
+                                      <li key={i} className="flex gap-1.5">
+                                        <span className="shrink-0" style={{ color: 'var(--accent)' }}>•</span>
+                                        <span className="min-w-0 flex-1 break-words">
+                                          <HighlightText text={pt} terms={highlightTerms} />
+                                        </span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </div>
 
                         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1.5 text-[11px]" style={{ borderTop: '1px solid var(--row-border)' }}>
@@ -1695,31 +1871,33 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
       {/* RIGHT SLIDE-OVER READER DRAWER (RESIZABLE) */}
       {selectedPost && (
         <>
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            title="左右拖动调整列表与阅读栏宽度（双击重置）"
-            onMouseDown={(e) => {
-              e.preventDefault()
-              startResize('reader', e.clientX)
-            }}
-            onDoubleClick={() => {
-              setReaderWidth(500)
-              localStorage.setItem('xt_v2_reader_w', '500')
-            }}
-            className="group relative -mx-[3px] z-20 w-[6px] shrink-0 cursor-col-resize select-none"
-          >
+          {!readerExpanded && (
             <div
-              className="mx-auto h-full w-[2px] transition-colors"
-              style={{
-                background: draggingPane === 'reader' ? 'var(--accent)' : 'transparent',
+              role="separator"
+              aria-orientation="vertical"
+              title="左右拖动调整列表与阅读栏宽度（双击重置）"
+              onMouseDown={(e) => {
+                e.preventDefault()
+                startResize('reader', e.clientX)
               }}
-            />
-            <div
-              className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 opacity-0 transition-opacity group-hover:opacity-100"
-              style={{ background: 'var(--accent)' }}
-            />
-          </div>
+              onDoubleClick={() => {
+                setReaderWidth(500)
+                localStorage.setItem('xt_v2_reader_w', '500')
+              }}
+              className="group relative -mx-[3px] z-20 w-[6px] shrink-0 cursor-col-resize select-none"
+            >
+              <div
+                className="mx-auto h-full w-[2px] transition-colors"
+                style={{
+                  background: draggingPane === 'reader' ? 'var(--accent)' : 'transparent',
+                }}
+              />
+              <div
+                className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 opacity-0 transition-opacity group-hover:opacity-100"
+                style={{ background: 'var(--accent)' }}
+              />
+            </div>
+          )}
           <ReaderDrawer
             post={selectedPost}
             folders={lib.folders}
@@ -1727,7 +1905,16 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
             notionDatabases={settings.notionDatabases ?? []}
             defaultNotionDbId={settings.notionDatabaseId}
             highlightTerms={highlightTerms}
+            junkAuthor={junkAuthors.get(selectedPost.screen_name.toLowerCase())}
             width={readerWidth}
+            expanded={readerExpanded}
+            onToggleExpand={() => {
+              setReaderExpanded((v) => {
+                const next = !v
+                localStorage.setItem('xt_v2_reader_expanded', next ? '1' : '0')
+                return next
+              })
+            }}
             onClose={() => setSelectedPost(null)}
             onPostUpdated={(updated) => setSelectedPost(updated)}
             onChanged={() => {
@@ -1771,6 +1958,40 @@ export function Workbench({ mode }: { mode: 'full' | 'side' }) {
         syncedInRun={progress?.status === 'done' && progress.mode === 'full' ? progress.fetched : undefined}
         lastSyncAt={progress?.status === 'done' && progress.mode === 'full' ? progress.updated_at : undefined}
       />
+
+      {/* TLDR QUEUE EXPORT & PATCH IMPORT MODAL */}
+      {tldrModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          onClick={() => setTldrModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl border p-5 shadow-2xl"
+            style={{ background: 'var(--card)', borderColor: 'var(--border-strong)', color: 'var(--fg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="text-sm font-semibold">长文 TLDR 批跑与补丁管理</div>
+              <button
+                type="button"
+                onClick={() => setTldrModalOpen(false)}
+                className="rounded-lg p-1 hover:bg-[var(--hover)]"
+                style={{ color: 'var(--muted)' }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <TldrPatchPanel
+              compact
+              onNotify={notify}
+              onLibraryChange={() => {
+                void lib.reload()
+                void loadFeed()
+              }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

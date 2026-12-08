@@ -18,6 +18,7 @@ export type OperationName =
   | 'TweetDetail'
   | 'UserTweets'
   | 'UserByScreenName'
+  | 'HomeTimeline'
 
 export const OPERATIONS: OperationName[] = [
   'Bookmarks',
@@ -30,6 +31,7 @@ export const OPERATIONS: OperationName[] = [
   'TweetDetail',
   'UserTweets',
   'UserByScreenName',
+  'HomeTimeline',
 ]
 
 /** 默认值取自公开资料, 均可能过期 (未对真实账号验证) */
@@ -45,6 +47,8 @@ export const DEFAULT_QUERY_IDS: Record<OperationName, string> = {
   // 公开资料中的常见默认值, 可能过期; 运行时优先用页面学习 / bundle 扫描
   UserTweets: 'E3opETHurmVJflFsUv564Q',
   UserByScreenName: 'G3KFLIQZb82oVpVkSy3szQ',
+  // 首页 For You 推荐流；以页面学到的为准（打开一次 x.com 首页即可学到）
+  HomeTimeline: 'HJFjzBgCs16TqxewQOeLNg',
 }
 
 export type QueryIdMap = Partial<Record<OperationName, string>>

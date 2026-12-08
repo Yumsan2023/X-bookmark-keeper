@@ -1,0 +1,171 @@
+/* 刷推助手 · x.com 注入样式：只用 data-xa-* 属性，不改动推文原有排版 */
+
+article[data-xa-state="folded"] > :not([data-xa-fold]) {
+  display: none !important;
+}
+
+article[data-xa-state="hidden"] {
+  display: none !important;
+}
+
+[data-xa-fold] {
+  all: initial;
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 16px;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  color: rgb(113, 118, 123);
+  cursor: pointer;
+  user-select: none;
+}
+
+[data-xa-fold]:hover {
+  color: rgb(139, 152, 165);
+}
+
+[data-xa-fold] [data-xa-fold-text] {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-xa-fold] button {
+  all: initial;
+  font: inherit;
+  font-size: 12px;
+  color: rgb(113, 118, 123);
+  padding: 2px 8px;
+  border: 1px solid rgba(113, 118, 123, 0.35);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+[data-xa-fold] button:hover {
+  color: rgb(29, 155, 240);
+  border-color: rgba(29, 155, 240, 0.6);
+}
+
+/* 好帖：左侧 2px 细色条，绝对定位，不占排版空间 */
+[data-xa-strip] {
+  all: initial;
+  position: absolute !important;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 2px;
+  background: rgb(29, 155, 240);
+  opacity: 0.85;
+  z-index: 1;
+  cursor: help;
+}
+
+[data-xa-strip]::after {
+  content: "";
+  position: absolute;
+  left: -6px;
+  right: -6px;
+  top: 0;
+  bottom: 0;
+}
+
+/* 悬浮层：Alt+T 类别选择、色条原因与反馈 */
+[data-xa-pop] {
+  all: initial;
+  position: fixed !important;
+  z-index: 2147483000 !important;
+  display: flex !important;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 180px;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 1px solid rgba(113, 118, 123, 0.35);
+  background: rgba(21, 24, 28, 0.97);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  color: rgb(231, 233, 234);
+}
+
+[data-xa-pop] [data-xa-pop-title] {
+  padding: 4px 8px 6px;
+  font-size: 12px;
+  color: rgb(139, 152, 165);
+}
+
+[data-xa-pop] button {
+  all: initial;
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+[data-xa-pop] button:hover,
+[data-xa-pop] button:focus-visible {
+  background: rgba(239, 243, 244, 0.1);
+  outline: none;
+}
+
+[data-xa-pop] kbd {
+  all: initial;
+  font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: rgb(113, 118, 123);
+}
+
+/* 挂机模式按钮 */
+[data-xa-autopilot] {
+  all: initial;
+  position: fixed !important;
+  right: 20px;
+  bottom: 20px;
+  z-index: 2147482000 !important;
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(113, 118, 123, 0.4);
+  background: rgba(21, 24, 28, 0.92);
+  color: rgb(231, 233, 234);
+  font: 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+
+[data-xa-autopilot]:hover,
+[data-xa-autopilot][data-running="true"] {
+  opacity: 1;
+}
+
+[data-xa-autopilot][data-running="true"] {
+  border-color: rgba(29, 155, 240, 0.8);
+}
+
+[data-xa-toast] {
+  all: initial;
+  position: fixed !important;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 2147483001 !important;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgb(29, 155, 240);
+  color: #fff;
+  font: 13px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}

@@ -410,6 +410,7 @@ const dict = {
   full_backup_secrets_none: { zh: '这份文件不含密钥，导出时本机也没有可写的 key 或登录会话。恢复后会保留这台浏览器里现有的密钥。', en: 'This file has no secrets, and none were stored here at export time. Restore keeps the API keys and session already on this browser.' },
   full_backup_sec_strike: { zh: '打击账本 AI key', en: 'Strike ledger AI key' },
   full_backup_sec_llm: { zh: '书签 API key', en: 'Bookmark API key' },
+  full_backup_sec_cloud: { zh: '手机端云同步 key', en: 'Cloud Mirror sync key' },
   full_backup_sec_session: { zh: '登录会话', en: 'Login session' },
   full_backup_warn_title: { zh: '整包替换，不会合并', en: 'Full replace, not a merge' },
   full_backup_warn_replace: { zh: '确认后用这份文件覆盖本机扩展数据：书签和文件夹、打击账本（含作者标记）、词库和规则、误判、社区名单缓存和订阅地址、静音/屏蔽队列，以及书签设置、账号记录、已学习的 queryId。搜索索引会按新库重建。正在进行的同步进度会被清掉。没有放进文件的 API key 和登录会话会留在这台浏览器。本机多出来的账本和书签会被覆盖。不会上传。', en: 'Confirming overwrites extension data on this device with the file: bookmarks and folders, the strike ledger (including author flags), keyword packs and rules, vetoes, community-list cache and subscription URLs, the mute/block queue, plus bookmark settings, account records, and learned query IDs. The search index is rebuilt. An in-progress sync is cleared. API keys and the login session that were not put in the file stay on this browser. Ledger rows and bookmarks that exist only here are replaced. Nothing is uploaded.' },

@@ -11,7 +11,12 @@ async function set(key: string, value: unknown): Promise<void> {
 }
 
 export function mergeSettings(saved: Partial<Settings> | undefined): Settings {
-  const merged = { ...DEFAULT_SETTINGS, ...(saved ?? {}), llm: { ...DEFAULT_SETTINGS.llm, ...(saved?.llm ?? {}) } }
+  const merged = {
+    ...DEFAULT_SETTINGS,
+    ...(saved ?? {}),
+    cloudMirror: { ...DEFAULT_SETTINGS.cloudMirror, ...(saved?.cloudMirror ?? {}) },
+    llm: { ...DEFAULT_SETTINGS.llm, ...(saved?.llm ?? {}) },
+  }
   merged.theme = saved?.theme === 'light' ? 'light' : 'dark'
   merged.uiFontSize = clampUiFontSize(merged.uiFontSize)
   return merged

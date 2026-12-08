@@ -213,6 +213,21 @@ export class XClient {
     return this.request('CreateBookmark', { method: 'POST', variables: { tweet_id: tweetId } })
   }
 
+  /** 首页 For You 推荐流（刷推助手「AI 预刷」用；只由用户手动触发） */
+  getHomeTimeline(cursor?: string, count = 40) {
+    return this.request('HomeTimeline', {
+      method: 'POST',
+      variables: {
+        count,
+        includePromotedContent: false,
+        latestControlAvailable: true,
+        withCommunity: true,
+        ...(cursor ? { cursor } : { requestContext: 'launch' }),
+      },
+      features: COMMON_FEATURES,
+    })
+  }
+
   /** 取消 X 端书签（校验返回 data.tweet_bookmark_delete === 'Done'，防 HTTP 200 假成功） */
   async deleteBookmark(tweetId: string) {
     const json = await this.request<any>('DeleteBookmark', { method: 'POST', variables: { tweet_id: tweetId } })
@@ -296,6 +311,23 @@ export class XClient {
   }
 
   private async readAccountScreenName(url: string): Promise<string> {
+    const json = await this.restCall(url, 'GET')
+    return String(json?.screen_name ?? '').replace(/^@/, '').trim()
+  }
+
+  /** 在 X 端静音 / 拉黑一个账号（REST 1.1，与 account/settings 共用会话鉴权）。 */
+  muteUser(screenName: string) {
+    return this.restCall('https://x.com/i/api/1.1/mutes/users/create.json', 'POST', { screen_name: screenName.replace(/^@/, '') })
+  }
+
+  blockUser(screenName: string) {
+    return this.restCall('https://x.com/i/api/1.1/blocks/create.json', 'POST', {
+      screen_name: screenName.replace(/^@/, ''),
+      skip_status: 'true',
+    })
+  }
+
+  private async restCall(url: string, method: 'GET' | 'POST', form?: Record<string, string>): Promise<any> {
     const auth = await this.deps.getAuth()
     if (!auth?.token || !auth.csrf) {
       throw new XApiError('auth', '未捕获到登录凭证: 请先在已登录的浏览器中打开 x.com 并刷新一次')
@@ -309,7 +341,12 @@ export class XClient {
     }
     if (auth.uuid) headers['x-client-uuid'] = auth.uuid
     if (auth.transaction_id) headers['x-client-transaction-id'] = auth.transaction_id
-    const res = await this.fetchWithTimeout(url, { method: 'GET', credentials: 'include', headers })
+    const init: RequestInit = { method, credentials: 'include', headers }
+    if (form) {
+      headers['content-type'] = 'application/x-www-form-urlencoded'
+      init.body = new URLSearchParams(form).toString()
+    }
+    const res = await this.fetchWithTimeout(url, init)
     if (res.status === 401 || res.status === 403) {
       throw new XApiError('auth', `鉴权失败 (HTTP ${res.status})`, { status: res.status })
     }
@@ -322,7 +359,6 @@ export class XClient {
       const text = await res.text().catch(() => '')
       throw new XApiError('data', `HTTP ${res.status}: ${text.slice(0, 200)}`, { status: res.status })
     }
-    const json = await res.json()
-    return String(json?.screen_name ?? '').replace(/^@/, '').trim()
+    return res.json()
   }
 }

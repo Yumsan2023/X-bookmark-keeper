@@ -72,3 +72,23 @@ python3 data-pipeline/04_export_outputs.py
 - `cleanup_queue_by_account.json`：按收藏账号分好组的 X 端待取消收藏队列 + 冷库墓碑 ID 列表；
 - `cleanup_review.md`：人工复核清单一览（确认无误再交给 v2 扩展分批限速取消收藏）；
 - `hot_cold_summary.md`：瘦身前后体积与 10 大领域分布汇总。
+
+---
+
+## 第五步：Antigravity 离线批量生成长文 TL;DR（`05_batch_tldr.py`）
+
+无需本地 LLM、无需单独配置外部 API Key，直接用 Antigravity 内置模型（通过 `agy` CLI 无头并发模式）为所有「长文书签」（有效正文 ≥ 600 字的长推文 + 已补全 ≥ 400 字的 X 文章）批量生成中文结构化 TL;DR，自动跳过正文不足 400 字的未补全 X 文章：
+
+```bash
+# 1. 先干跑盘点待摘要条数、分层规模与未补全 X 文章清单（不调用模型）
+python3 data-pipeline/05_batch_tldr.py --backup data_sandbox/out/hot_library_backup.json --dry-run
+
+# 2. 安装并登录 `agy` CLI 后，先小样本试跑 30 条验收效果
+python3 data-pipeline/05_batch_tldr.py --queue x-toolkit-tldr-queue-YYYY-MM-DD.json --limit 30
+
+# 3. 确认无误后并发全量跑（每批实时写 JSONL 断点，支持随时 Ctrl+C 续跑）
+#    600–1,999 字走 flash_lite；>= 2,000 字走 flash
+python3 data-pipeline/05_batch_tldr.py --queue x-toolkit-tldr-queue-YYYY-MM-DD.json --workers 4
+```
+
+跑完后生成的 `data_sandbox/out/tldr_patch.json`（或中断后的 `tldr_checkpoint.jsonl`）可在扩展工作台 **「导出 → 长文 TLDR 队列 / 补丁导入」** 或 **「设置 → 热库恢复与备份」** 一键增量合并，不覆盖书签本体、个人笔记与人工锁定摘要。

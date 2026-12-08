@@ -65,6 +65,12 @@ export function findMatchedSnippet(
   const primary = cleanTerms.find((t) => !headVisible.includes(t)) ?? cleanTerms[0]
 
   const candidates: { source: string; text?: string }[] = [
+    {
+      source: 'TLDR',
+      text: post.tldr?.summary
+        ? [post.tldr.summary, ...(post.tldr.points ?? [])].filter(Boolean).join(' · ')
+        : undefined,
+    },
     { source: '正文后段', text: post.text },
     { source: '引用文章', text: post.quoted?.article_text },
     { source: '引用推文', text: [post.quoted?.name, post.quoted?.screen_name, post.quoted?.text].filter(Boolean).join(' ') },

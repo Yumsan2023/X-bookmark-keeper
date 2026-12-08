@@ -14,6 +14,10 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+.dev.vars
+.wrangler/
+mobile/wrangler.toml
+mobile/dist-web/
 
 # Editor / tooling
 *.local

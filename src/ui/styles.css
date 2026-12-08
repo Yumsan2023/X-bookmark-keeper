@@ -121,7 +121,7 @@ a:hover {
   text-decoration: underline;
 }
 
-/* Base controls for seamless interop with embedded legacy panels (ForYouPanel, StrikeLedgerView, FullBackupPanel) */
+/* Base controls for seamless interop with embedded legacy panels (FullBackupPanel, SyncView) */
 .v2-legacy-wrap button,
 .v2-legacy-wrap select,
 .v2-legacy-wrap input,
@@ -129,7 +129,11 @@ a:hover {
 .dialog button,
 .dialog input,
 .dialog textarea,
-.dialog select {
+.dialog select,
+.modal button,
+.modal input,
+.modal textarea,
+.modal select {
   font: inherit;
   color: var(--fg);
   background: var(--surface);
@@ -140,27 +144,32 @@ a:hover {
 }
 
 .v2-legacy-wrap button,
-.dialog button {
+.dialog button,
+.modal button {
   cursor: pointer;
 }
 .v2-legacy-wrap button:hover,
-.dialog button:hover {
+.dialog button:hover,
+.modal button:hover {
   border-color: var(--accent);
 }
 .v2-legacy-wrap button.primary,
-.dialog button.primary {
+.dialog button.primary,
+.modal button.primary {
   background: var(--primary-btn-bg);
   color: var(--primary-btn-fg);
   border-color: var(--primary-btn-bg);
   font-weight: 600;
 }
 .v2-legacy-wrap button.danger,
-.dialog button.danger {
+.dialog button.danger,
+.modal button.danger {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
 }
 .v2-legacy-wrap button:disabled,
-.dialog button:disabled {
+.dialog button:disabled,
+.modal button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -184,6 +193,10 @@ a:hover {
 }
 .row.wrap {
   flex-wrap: wrap;
+}
+.row.end {
+  justify-content: flex-end;
+  margin-top: 16px;
 }
 .muted {
   color: var(--muted);
@@ -237,7 +250,8 @@ a:hover {
   margin: 8px 0;
 }
 
-.dialog-backdrop {
+.dialog-backdrop,
+.modal-bg {
   position: fixed;
   inset: 0;
   z-index: 200;
@@ -248,13 +262,23 @@ a:hover {
   justify-content: center;
   padding: 16px;
 }
-.dialog {
+.dialog,
+.modal {
   width: min(480px, 94vw);
+  max-height: 90vh;
+  overflow-y: auto;
   background: var(--card);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   padding: 20px;
   box-shadow: 0 24px 60px var(--shadow);
+}
+.modal > p {
+  margin: 0 0 12px;
+  white-space: pre-wrap;
+}
+.modal > input {
+  width: 100%;
 }
 .dialog-actions {
   display: flex;

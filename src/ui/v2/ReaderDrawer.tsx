@@ -18,10 +18,19 @@ import {
   Plus,
   Loader2,
   Quote,
+  Sparkles,
+  Lock,
+  Unlock,
+  Pencil,
+  Maximize2,
+  PanelRight,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
 import { needsDirectArticleRepair, needsQuotedArticleRepair } from '@/api/parser'
 import { db } from '@/db/db'
 import { addTags, moveToFolder, removeTags, setNote } from '@/db/posts'
+import { clearPostTldr, saveUserTldr, setTldrLocked } from '@/db/tldr'
 import { enqueuePostsForCleanup } from '@/db/cleanup'
 import { postToMarkdown } from '@/export/markdown'
 import { bumpDbVersion } from '@/shared/storage'
@@ -207,7 +216,10 @@ export interface ReaderDrawerProps {
   notionDatabases?: NotionDatabaseEntry[]
   defaultNotionDbId?: string
   highlightTerms?: string[]
+  junkAuthor?: { label: string; total: number }
   width?: number
+  expanded?: boolean
+  onToggleExpand?: () => void
   onClose: () => void
   onPostUpdated?: (post: Post) => void
   onChanged: () => void
@@ -221,7 +233,10 @@ export function ReaderDrawer({
   notionDatabases = [],
   defaultNotionDbId = '',
   highlightTerms = [],
+  junkAuthor,
   width,
+  expanded = false,
+  onToggleExpand,
   onClose,
   onPostUpdated,
   onChanged,
@@ -232,6 +247,9 @@ export function ReaderDrawer({
   const [copied, setCopied] = useState(false)
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [tldrEditing, setTldrEditing] = useState(false)
+  const [tldrSummaryDraft, setTldrSummaryDraft] = useState('')
+  const [tldrPointsDraft, setTldrPointsDraft] = useState('')
 
   // Antigravity-style highlight-to-quote + annotation + multi-DB Notion sync
   const [selectionPill, setSelectionPill] = useState<{ text: string; top: number; left: number } | null>(null)
@@ -267,21 +285,80 @@ export function ReaderDrawer({
     setSelectionPill(null)
     setQuoteModalOpen(false)
     setLastNotionUrl('')
+    setTldrEditing(false)
+    setTldrSummaryDraft(post?.tldr?.summary ?? '')
+    setTldrPointsDraft((post?.tldr?.points ?? []).join('\n'))
   }, [post?.tweet_id])
 
-  // 灯箱或引用弹窗打开时优先截获 Esc 仅关闭当前浮层，避免误关底下的阅读抽屉并丢失草稿
+  // 按阅读顺序收集当前推文的全部图片（正文内嵌图 + 推文附图 + 引用推文/文章配图，去重）供多图灯箱 ← / → 切换
+  const galleryImages = useMemo<string[]>(() => {
+    if (!post) return []
+    const out: string[] = []
+    const seen = new Set<string>()
+    const add = (url?: string) => {
+      if (!url || seen.has(url)) return
+      seen.add(url)
+      out.push(url)
+    }
+    for (const u of collectInlineImageUrls(post.text)) add(u)
+    for (const m of post.media ?? []) {
+      if (m.type === 'photo') add(m.url)
+    }
+    if (post.quoted) {
+      for (const u of collectInlineImageUrls(post.quoted.article_text || post.quoted.text)) add(u)
+      for (const m of post.quoted.media ?? []) {
+        if (m.type === 'photo') add(m.url)
+      }
+    }
+    return out
+  }, [post])
+
+  const lightboxIndex = lightboxUrl ? galleryImages.indexOf(lightboxUrl) : -1
+
+  const stepLightbox = (delta: -1 | 1) => {
+    if (!lightboxUrl || galleryImages.length <= 1) return
+    const cur = galleryImages.indexOf(lightboxUrl)
+    const nextIdx = ((cur === -1 ? 0 : cur) + delta + galleryImages.length) % galleryImages.length
+    setLightboxUrl(galleryImages[nextIdx])
+  }
+
+  // 灯箱或引用弹窗打开时优先截获快捷键：Esc 仅关闭当前浮层，灯箱支持 ← / → 循环切图且不触发背后 J/K 切推文
   useEffect(() => {
     if (!lightboxUrl && !quoteModalOpen) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
-      e.stopImmediatePropagation()
-      if (lightboxUrl) setLightboxUrl(null)
-      else if (quoteModalOpen) setQuoteModalOpen(false)
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (lightboxUrl) setLightboxUrl(null)
+        else if (quoteModalOpen) setQuoteModalOpen(false)
+        return
+      }
+      if (lightboxUrl) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          if (galleryImages.length > 1) {
+            const cur = galleryImages.indexOf(lightboxUrl)
+            const nextIdx = ((cur === -1 ? 0 : cur) - 1 + galleryImages.length) % galleryImages.length
+            setLightboxUrl(galleryImages[nextIdx])
+          }
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          if (galleryImages.length > 1) {
+            const cur = galleryImages.indexOf(lightboxUrl)
+            const nextIdx = ((cur === -1 ? 0 : cur) + 1) % galleryImages.length
+            setLightboxUrl(galleryImages[nextIdx])
+          }
+        } else if (e.key === 'j' || e.key === 'k' || e.key === 'Enter') {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+        }
+      }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [lightboxUrl, quoteModalOpen])
+  }, [lightboxUrl, quoteModalOpen, galleryImages])
 
   if (!post) return null
 
@@ -478,16 +555,56 @@ export function ReaderDrawer({
     onNotify('已归入「待清理」并加入 X 端安全清理队列（未删除原书签）')
   }
 
+  const openTldrEditor = () => {
+    setTldrSummaryDraft(post.tldr?.summary ?? '')
+    setTldrPointsDraft((post.tldr?.points ?? []).join('\n'))
+    setTldrEditing(true)
+  }
+
+  const handleSaveTldr = async () => {
+    const summary = tldrSummaryDraft.trim()
+    const points = tldrPointsDraft
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+      .filter(Boolean)
+    const updated = await saveUserTldr(post.tweet_id, summary, points)
+    setTldrEditing(false)
+    if (updated) onPostUpdated?.(updated)
+    onChanged()
+    onNotify(summary ? 'TLDR 已保存并自动锁定（后续补丁不会覆盖）' : '已清除该条目的 TLDR')
+  }
+
+  const handleToggleTldrLock = async () => {
+    if (!post.tldr) return
+    const nextLocked = !post.tldr.edited_by_user
+    const updated = await setTldrLocked(post.tweet_id, nextLocked)
+    if (updated) onPostUpdated?.(updated)
+    onChanged()
+    onNotify(nextLocked ? '已锁定 TLDR，后续补丁不会覆盖' : '已解除锁定，允许后续补丁按需更新')
+  }
+
+  const handleClearTldr = async () => {
+    const updated = await clearPostTldr(post.tweet_id)
+    setTldrEditing(false)
+    if (updated) onPostUpdated?.(updated)
+    onChanged()
+    onNotify('已清除该条目的 TLDR')
+  }
+
   const createdStr = post.created_at ? new Date(post.created_at).toLocaleString() : ''
 
-  return (
-    <>
+  const drawerContent = (
       <aside
-        className="flex h-full shrink-0 flex-col border-l"
+        onClick={expanded ? (e) => e.stopPropagation() : undefined}
+        className={
+          expanded
+            ? 'flex h-[90vh] w-full max-w-[840px] flex-col overflow-hidden rounded-2xl border shadow-2xl'
+            : 'flex h-full shrink-0 flex-col border-l'
+        }
         style={{
           background: 'var(--surface)',
-          borderColor: 'var(--border)',
-          width: `${width ?? 500}px`,
+          borderColor: expanded ? 'var(--border-strong)' : 'var(--border)',
+          ...(expanded ? {} : { width: `${width ?? 500}px` }),
         }}
       >
         {/* Drawer Header */}
@@ -545,20 +662,34 @@ export function ReaderDrawer({
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 transition-colors hover:bg-[var(--hover)]"
-            style={{ color: 'var(--muted)' }}
-            aria-label="关闭阅读抽屉"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {onToggleExpand && (
+              <button
+                type="button"
+                onClick={onToggleExpand}
+                className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors hover:bg-[var(--hover)]"
+                style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}
+                title={expanded ? '还原右侧抽屉' : '居中展开阅读'}
+              >
+                {expanded ? <PanelRight className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                <span>{expanded ? '侧栏' : '居中'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 transition-colors hover:bg-[var(--hover)]"
+              style={{ color: 'var(--muted)' }}
+              aria-label="关闭阅读抽屉"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Reader Body — supports Antigravity-style text selection Quote */}
         <div
-          className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5"
+          className={`min-h-0 flex-1 overflow-y-auto ${expanded ? 'px-7 py-5 sm:px-10 sm:py-6' : 'px-4 py-3.5'}`}
           onMouseUp={handleTextMouseUp}
           onScroll={() => selectionPill && setSelectionPill(null)}
         >
@@ -594,8 +725,19 @@ export function ReaderDrawer({
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <div className="truncate font-semibold">
-                <HighlightText text={post.name || post.screen_name} terms={highlightTerms} />
+              <div className="flex items-center gap-2 truncate font-semibold">
+                <span className="truncate">
+                  <HighlightText text={post.name || post.screen_name} terms={highlightTerms} />
+                </span>
+                {junkAuthor && (
+                  <span
+                    className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                    style={{ background: 'rgba(245, 158, 11, 0.14)', color: 'var(--warn)' }}
+                    title={`已在降噪账本累计 ${junkAuthor.total} 次（${junkAuthor.label}）`}
+                  >
+                    {junkAuthor.label} · {junkAuthor.total}
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--muted)' }}>
                 <span>@<HighlightText text={post.screen_name} terms={highlightTerms} /></span>
@@ -638,6 +780,149 @@ export function ReaderDrawer({
                 <span>{busy ? '抓取中...' : '抓取文章全文'}</span>
               </button>
             </div>
+          )}
+
+          {/* Pinned Long-form TLDR Card (editable + lockable) */}
+          {(post.tldr?.summary || tldrEditing) ? (
+            <div
+              className="mb-4 rounded-xl border p-3.5"
+              style={{
+                background: 'color-mix(in srgb, var(--accent) 8%, var(--card))',
+                borderColor: 'color-mix(in srgb, var(--accent) 35%, var(--border))',
+              }}
+            >
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>TL;DR 长文摘要</span>
+                  {post.tldr?.model && (
+                    <span
+                      className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                      style={{ background: 'var(--surface-2)', color: 'var(--muted)' }}
+                    >
+                      {post.tldr.model}
+                    </span>
+                  )}
+                  {post.tldr?.edited_by_user && (
+                    <span
+                      className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400"
+                      title="人工锁定摘要：默认不会被后续 TLDR 补丁覆盖"
+                    >
+                      <Lock className="h-2.5 w-2.5" /> 已锁定
+                    </span>
+                  )}
+                </div>
+                {!tldrEditing && post.tldr && (
+                  <div className="flex items-center gap-1 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={openTldrEditor}
+                      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 hover:border-[var(--accent)]"
+                      style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--fg)' }}
+                      title="编辑摘要（保存后自动锁定）"
+                    >
+                      <Pencil className="h-2.5 w-2.5" /> 编辑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleTldrLock()}
+                      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 hover:border-[var(--accent)]"
+                      style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--muted)' }}
+                      title={post.tldr.edited_by_user ? '解锁（允许补丁更新）' : '锁定（防止补丁覆盖）'}
+                    >
+                      {post.tldr.edited_by_user ? <Unlock className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleClearTldr()}
+                      className="inline-flex items-center rounded-md border px-1.5 py-0.5 hover:border-rose-500/50 hover:text-rose-400"
+                      style={{ borderColor: 'var(--border)', background: 'var(--card)', color: 'var(--muted)' }}
+                      title="清除此条 TLDR"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {tldrEditing ? (
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="mb-1 text-[11px]" style={{ color: 'var(--muted)' }}>一句话核心结论</div>
+                    <input
+                      value={tldrSummaryDraft}
+                      onChange={(e) => setTldrSummaryDraft(e.target.value)}
+                      placeholder="用一句话概括核心观点..."
+                      className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
+                      style={{ background: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--fg)' }}
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[11px]" style={{ color: 'var(--muted)' }}>关键要点（每行一条，2–4 条）</div>
+                    <textarea
+                      rows={4}
+                      value={tldrPointsDraft}
+                      onChange={(e) => setTldrPointsDraft(e.target.value)}
+                      placeholder={'要点一\n要点二\n要点三'}
+                      className="w-full resize-y rounded-lg border p-2 text-xs leading-relaxed outline-none focus:border-[var(--accent)]"
+                      style={{ background: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--fg)' }}
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTldrEditing(false)}
+                      className="rounded-lg border px-2.5 py-1 text-xs"
+                      style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveTldr()}
+                      className="rounded-lg px-3 py-1 text-xs font-semibold"
+                      style={{ background: 'var(--primary-btn-bg)', color: 'var(--primary-btn-fg)' }}
+                    >
+                      保存并锁定
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                post.tldr && (
+                  <div className="space-y-2 text-[13px] leading-relaxed">
+                    <div className="font-semibold" style={{ color: 'var(--fg)' }}>
+                      <HighlightText text={post.tldr.summary} terms={highlightTerms} />
+                    </div>
+                    {post.tldr.points.length > 0 && (
+                      <ul className="space-y-1 pl-1 text-xs leading-relaxed" style={{ color: 'var(--fg)' }}>
+                        {post.tldr.points.map((pt, i) => (
+                          <li key={i} className="flex gap-2">
+                            <span className="shrink-0" style={{ color: 'var(--accent)' }}>•</span>
+                            <span className="min-w-0 flex-1 break-words">
+                              <HighlightText text={pt} terms={highlightTerms} />
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )
+              )}
+            </div>
+          ) : (
+            (post.text.length >= 600 || post.has_article === 1) && (
+              <div className="mb-3 flex items-center justify-between rounded-lg border border-dashed px-3 py-1.5 text-[11px]" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
+                <span>该长文尚未生成 TLDR（可在「导出 → TLDR 队列/补丁」批量跑）</span>
+                <button
+                  type="button"
+                  onClick={openTldrEditor}
+                  className="shrink-0 font-medium hover:underline"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  + 手动写 TLDR
+                </button>
+              </div>
+            )
           )}
 
           {/* Main Text (with inline markdown images, headings, blockquotes, lists & clickable links) */}
@@ -902,6 +1187,20 @@ export function ReaderDrawer({
           </div>
         </div>
       </aside>
+  )
+
+  return (
+    <>
+      {expanded ? (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px] sm:p-6"
+          onClick={onClose}
+        >
+          {drawerContent}
+        </div>
+      ) : (
+        drawerContent
+      )}
 
       {/* Antigravity-style Floating Selection Quote Pill */}
       {selectionPill && !quoteModalOpen && (
@@ -1074,13 +1373,69 @@ export function ReaderDrawer({
         </div>
       )}
 
-      {/* Media Lightbox */}
+      {/* Media Lightbox (multi-image gallery with ← / → keyboard navigation) */}
       {lightboxUrl && (
         <div
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-6 backdrop-blur-sm"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/88 p-6 backdrop-blur-sm"
           onClick={() => setLightboxUrl(null)}
         >
-          <img src={lightboxUrl} alt="" className="max-h-[90vh] max-w-[90vw] rounded-xl shadow-2xl" />
+          {/* Top counter + close bar */}
+          <div className="pointer-events-none fixed inset-x-0 top-4 z-[101] flex items-center justify-center px-6">
+            {galleryImages.length > 1 && lightboxIndex >= 0 && (
+              <div className="pointer-events-auto rounded-full bg-black/70 px-3.5 py-1 text-xs font-medium text-white/90 shadow-lg ring-1 ring-white/15">
+                {lightboxIndex + 1} / {galleryImages.length}
+                <span className="ml-2 text-white/60">← / → 切换 · Esc 关闭</span>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              setLightboxUrl(null)
+            }}
+            aria-label="关闭大图预览"
+            className="fixed right-5 top-4 z-[101] flex h-9 w-9 items-center justify-center rounded-full bg-black/70 text-white/90 ring-1 ring-white/15 transition-colors hover:bg-white/20"
+          >
+            <X className="h-4 w-4" />
+          </button>
+
+          {/* Left / Right navigation arrows for multi-image posts */}
+          {galleryImages.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  stepLightbox(-1)
+                }}
+                aria-label="上一张图片"
+                title="上一张 (←)"
+                className="fixed left-4 top-1/2 z-[101] flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/65 text-white/90 ring-1 ring-white/15 transition-colors hover:bg-white/20"
+              >
+                <ChevronLeft className="h-6 w-6" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  stepLightbox(1)
+                }}
+                aria-label="下一张图片"
+                title="下一张 (→)"
+                className="fixed right-4 top-1/2 z-[101] flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/65 text-white/90 ring-1 ring-white/15 transition-colors hover:bg-white/20"
+              >
+                <ChevronRight className="h-6 w-6" />
+              </button>
+            </>
+          )}
+
+          <img
+            src={lightboxUrl}
+            alt=""
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] max-w-[88vw] rounded-xl object-contain shadow-2xl"
+          />
         </div>
       )}
     </>
